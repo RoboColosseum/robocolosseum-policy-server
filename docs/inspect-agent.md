@@ -124,7 +124,7 @@ SSH tunnel or a TLS proxy for a remote Robot Client.
 | `grok-4.7` | `https://api.x.ai/v1` | Chat Completions |
 | `claude-opus-5-5` | `https://api.anthropic.com/v1` | Messages |
 | `gemini-4-hydrogen` | Antigravity CLI (`agy`), or `https://generativelanguage.googleapis.com/v1beta/openai` | `agy -p`, or Chat Completions |
-| `amazon-ergo` | Kiro CLI (`kiro-cli`) on the Policy Server host's Kiro login; see [Amazon Ergo](amazon-ergo.md) | `kiro-cli chat --no-interactive` |
+| `amazon-ergo` | Kiro CLI (`kiro-cli`) on the Policy Server host's Kiro login; see [Amazon Ergo](amazon-ergo.md) | `kiro-cli acp`, one process per session |
 
 Gemini needs a Client with the `google` key provider (`GEMINI_API_KEY`). The
 Router registers it as policyId `gemini-4-hydrogen-yam` and sends the model name

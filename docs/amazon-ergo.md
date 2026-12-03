@@ -108,18 +108,34 @@ local VLAs. Kiro still needs the internet.
 `kiro_client.py` replaces the backend's HTTP client. The agent or CaP-X
 prompts, tools, sandbox and safety checks are unchanged:
 
-- Each model turn runs `kiro-cli chat --no-interactive --v3` once, in a fresh
-  temporary workspace, with the conversation as one prompt on stdin.
-- The workspace holds only the agent `robocolosseum-robot`, which may read
-  nothing but that empty workspace. `--trust-tools=` trusts no tool, so
-  headless Kiro denies everything else.
+- One `kiro-cli acp` process (Agent Client Protocol, JSON-RPC over stdio)
+  serves every call of a session, so Kiro starts and signs in once instead of
+  once per call (2-5 s each). Each call still opens a fresh Kiro session in that
+  process (about 50 ms) and sends the conversation as one prompt, so calls share
+  nothing but the process.
+- The process runs in a temporary workspace that holds only the agent
+  `robocolosseum-robot`, which has no tools and may read nothing but that empty
+  workspace. The client refuses every permission request, so Kiro can only
+  answer.
+- A call that times out is cancelled and its process stopped; the next call
+  starts a new one, as it does after a crash. Ending the session stops the
+  process, which also ends a call in flight.
 - With robot tools, the answer must be one JSON tool proposal. kiro-cli has no
   output-schema option, so the reply is parsed, and a malformed one is retried.
 - If Kiro reports a model other than the requested one, the call fails instead
   of crediting that answer to Ergo. kiro-cli otherwise continues with another
   model when it cannot set the requested one.
-- `effort` is passed as `--effort`. kiro-cli 3.8 offers no effort levels for
-  `amazon-ergo` and runs its default instead. This is logged once per session.
+- `effort` is set when the Kiro session offers it. Kiro 3.8 offers no effort
+  levels for `amazon-ergo` (`kiro-cli chat --effort low` warns "model
+  'amazon-ergo' offers no effort levels"), so Ergo runs at its default effort.
+  This is logged once per session. Only Amazon Bedrock
+  (`global.amazon.ergo-1.0`) can lower it.
+
+Most of a CaP-X turn is Ergo itself. In a live SO-101 run (2026-12-03), Kiro
+calls took 11-50 s each, about 77% of the episode's wall time: 3.5-12 s to the
+first token, then long hidden reasoning at the default effort. SAM3, the code
+and the arm's steps between calls took 3-14 s. Even "What is 2+3?" takes Ergo
+about 11 s.
 
 Kiro adds its own system prompt and about 6k tokens of tool descriptions to
 every call. Results therefore measure Ergo inside Kiro's harness, not Ergo

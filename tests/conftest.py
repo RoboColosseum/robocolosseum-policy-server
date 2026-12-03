@@ -51,37 +51,109 @@ def fake_agy(tmp_path, monkeypatch):
     return script, (lambda: json.loads(log.read_text()) if log.exists() else []), replies
 
 
-# A scripted stand-in for the Kiro CLI. It records each call (arguments, the stdin prompt, its
-# workspace and agent file) and prints the next scripted run as --output-format stream-json.
-# A reply is {"text"} plus optional "model" (default: the requested one), "status", "error",
-# "stderr" and "exit".
+# A scripted stand-in for `kiro-cli acp`: a JSON-RPC server on stdio that stays up across calls.
+# Each session/prompt is one call, recorded with the process ID, the prompt, the session's
+# workspace, agent, model and effort. A reply is {"text"} plus optional "model" (what the session
+# reports after the model is set; default the requested one), "efforts" (levels offered; default
+# all), "fallback" (a model Kiro switches to mid-turn), "permission" (ask the client to allow a
+# tool first), "status": "error" with "error", "exit" (die mid-prompt, after "stderr") and "hang"
+# (seconds to wait before answering).
 FAKE_KIRO = r'''
-import json, os, sys
+import json, os, sys, time
 argv = sys.argv[1:]
-agent = os.path.join('.kiro', 'agents', argv[argv.index('--agent') + 1] + '.json')
 log = os.environ['FAKE_KIRO_LOG']
-calls = json.load(open(log)) if os.path.exists(log) else []
-calls.append({'argv': argv, 'prompt': sys.stdin.read(), 'cwd': os.getcwd(),
-              'files': sorted(os.listdir('.')),
-              'agent': json.load(open(agent)) if os.path.exists(agent) else None})
-json.dump(calls, open(log, 'w'))
-replies = json.loads(os.environ['FAKE_KIRO_REPLIES'])
-reply = replies[min(len(calls), len(replies)) - 1]
-model = reply.get('model', argv[argv.index('--model') + 1])
-events = [{'type': 'runStarted', 'data': {'payloadSchema': 'acp', 'engine': 'v3'}},
-          {'type': 'sessionUpdate', 'data': {'sessionId': 's', 'update': {
-              'sessionUpdate': 'config_option_update',
-              'configOptions': [{'id': 'model', 'currentValue': model},
-                                {'id': 'effortLevel', 'currentValue': 'medium'}]}}},
-          {'type': 'metadata', 'data': {'sessionId': 's', 'meteringUsage': [{'value': 0.2}]}}]
-if reply.get('status', 'success') == 'success':
-    events.append({'type': 'runFinished', 'data': {'sessionId': 's', 'status': 'success',
-                                                   'finalText': reply.get('text', '')}})
-else:
-    events.append({'type': 'runError', 'data': {'sessionId': 's', 'message': reply.get('error', 'failed')}})
-print('\n'.join(json.dumps(e) for e in events))
-sys.stderr.write(reply.get('stderr', ''))
-sys.exit(reply.get('exit', 0))
+EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+
+def calls():
+    return json.load(open(log)) if os.path.exists(log) else []
+
+def reply_for(n):
+    replies = json.load(open(os.environ['FAKE_KIRO_REPLIES']))
+    return replies[min(n, len(replies)) - 1]
+
+def send(message):
+    sys.stdout.write(json.dumps({'jsonrpc': '2.0', **message}) + '\n')
+    sys.stdout.flush()
+
+def update(sid, body):
+    send({'method': 'session/update', 'params': {'sessionId': sid, 'update': body}})
+
+sessions, opened = {}, 0
+for line in sys.stdin:
+    message = json.loads(line)
+    method, mid, params = message.get('method'), message.get('id'), message.get('params') or {}
+    if method is None or mid is None:
+        continue  # replies and notifications (session/cancel) from the client
+    if method == 'initialize':
+        send({'id': mid, 'result': {'protocolVersion': 1, 'agentCapabilities': {}}})
+    elif method == 'session/new':
+        agents_dir = os.path.join(params['cwd'], '.kiro', 'agents')
+        agents = sorted(f[:-5] for f in os.listdir(agents_dir)) if os.path.isdir(agents_dir) else []
+        opened += 1
+        sid = f'sess_{os.getpid()}_{opened}'
+        sessions[sid] = {'cwd': params['cwd'], 'mode': 'vibe', 'model': 'auto', 'effort': None}
+        send({'id': mid, 'result': {'sessionId': sid, 'modes': {
+            'currentModeId': 'vibe', 'availableModes': [{'id': a} for a in ['vibe'] + agents]}}})
+    elif method == 'session/set_config_option':
+        session = sessions[params['sessionId']]
+        if params['configId'] == 'model':
+            reply = reply_for(len(calls()) + 1)
+            session['model'] = reply.get('model', params['value'])
+            session['efforts'] = reply.get('efforts', EFFORTS)
+        else:
+            session['effort'] = params['value']
+        options = [{'id': 'mode', 'currentValue': session['mode']},
+                   {'id': 'model', 'currentValue': session['model']}]
+        if session.get('efforts'):
+            options.append({'id': 'effortLevel', 'currentValue': 'medium',
+                            'options': [{'value': v} for v in session['efforts']]})
+        send({'id': mid, 'result': {'configOptions': options}})
+    elif method == 'session/set_mode':
+        sessions[params['sessionId']]['mode'] = params['modeId']
+        send({'id': mid, 'result': {}})
+    elif method == 'session/prompt':
+        sid = params['sessionId']
+        session = sessions[sid]
+        agent = os.path.join(session['cwd'], '.kiro', 'agents', session['mode'] + '.json')
+        record = {'argv': argv, 'pid': os.getpid(), 'session': sid,
+                  'prompt': ''.join(p['text'] for p in params['prompt'] if p['type'] == 'text'),
+                  'cwd': session['cwd'], 'files': sorted(os.listdir(session['cwd'])),
+                  'agent': json.load(open(agent)) if os.path.exists(agent) else None,
+                  'mode': session['mode'], 'model': session['model'], 'effort': session['effort']}
+        history = calls() + [record]
+        json.dump(history, open(log, 'w'))
+        reply = reply_for(len(history))
+        if reply.get('permission'):
+            send({'id': 'perm-1', 'method': 'session/request_permission', 'params': {
+                'sessionId': sid, 'toolCall': {'toolCallId': 't1', 'title': 'run a command'},
+                'options': [{'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'},
+                            {'optionId': 'deny', 'kind': 'reject_once', 'name': 'Reject'}]}})
+            history[-1]['permission'] = json.loads(sys.stdin.readline()).get('result')
+            json.dump(history, open(log, 'w'))
+        time.sleep(reply.get('hang', 0))
+        if 'exit' in reply:
+            sys.stderr.write(reply.get('stderr', ''))
+            sys.stderr.flush()
+            sys.exit(reply['exit'])
+        if reply.get('fallback'):
+            update(sid, {'sessionUpdate': 'session_info_update', '_meta': {'kiro': {
+                'kind': 'model_fallback', 'from': session['model'], 'to': reply['fallback']}}})
+        if reply.get('status', 'success') != 'success':
+            send({'id': mid, 'error': {'code': -32603, 'message': reply.get('error', 'failed')}})
+            continue
+        text = reply.get('text', '')
+        update(sid, {'sessionUpdate': 'agent_thought_chunk', 'content': {'type': 'text', 'text': 'Planning.'}})
+        for part in (text[:len(text) // 2], text[len(text) // 2:]):
+            update(sid, {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': part}})
+        update(sid, {'sessionUpdate': 'session_info_update', '_meta': {'kiro': {
+            'kind': 'turn_completion', 'status': 'success',
+            'promptTurnSummaries': [{'unit': 'credit', 'usage': 0.2}]}}})
+        send({'id': mid, 'result': {'stopReason': 'end_turn'}})
+    elif method == 'session/close':
+        sessions.pop(params['sessionId'], None)
+        send({'id': mid, 'result': {}})
+    else:
+        send({'id': mid, 'error': {'code': -32601, 'message': f'{method} not found'}})
 '''
 
 
@@ -94,10 +166,12 @@ def fake_kiro(tmp_path, monkeypatch):
     script.write_text(f'#!{sys.executable}\n{FAKE_KIRO}')
     script.chmod(0o755)
     log = tmp_path / 'kiro-calls.json'
+    replies_file = tmp_path / 'kiro-replies.json'
     monkeypatch.setenv('PATH', f"{bin_dir}:{__import__('os').environ.get('PATH', '')}")
     monkeypatch.setenv('FAKE_KIRO_LOG', str(log))
+    monkeypatch.setenv('FAKE_KIRO_REPLIES', str(replies_file))
 
     def replies(*items):
-        monkeypatch.setenv('FAKE_KIRO_REPLIES', json.dumps(list(items)))
+        replies_file.write_text(json.dumps(list(items)))
     replies({'text': 'FINISH'})
     return script, (lambda: json.loads(log.read_text()) if log.exists() else []), replies

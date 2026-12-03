@@ -631,6 +631,6 @@ def test_amazon_ergo_capx_end_to_end_through_kiro(tmp_path, fake_kiro):
     backend._infer(yam_observation(step=10_000, joints=np.r_[final[:6], final[7:13]], depth=False))
     assert backend.stop_reason == 'done'
     first, second = kiro_calls()
-    assert first['argv'][first['argv'].index('--model') + 1] == 'amazon-ergo'
+    assert first['model'] == second['model'] == 'amazon-ergo' and first['pid'] == second['pid']
     assert 'move_arms(left=..., right=...)' in first['prompt'] and IMAGE_NOTE in first['prompt']
     assert 'base64' not in first['prompt'] and 'move_to_joints(left' in second['prompt']

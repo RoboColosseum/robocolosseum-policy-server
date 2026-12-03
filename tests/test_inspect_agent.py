@@ -569,8 +569,7 @@ async def test_amazon_ergo_agent_runs_through_the_host_kiro_login(tmp_path, fake
     actions = await backend.infer(item, observation())
     assert actions.shape == (2, 8)
     [call] = kiro_calls()
-    argv = call['argv']
-    assert argv[argv.index('--model') + 1] == 'amazon-ergo' and argv[argv.index('--effort') + 1] == 'low'
+    assert call['model'] == 'amazon-ergo' and call['effort'] == 'low'
     assert 'Move joint1 slightly' in call['prompt'] and '[camera image omitted' in call['prompt']
     await backend.end_session()
 
