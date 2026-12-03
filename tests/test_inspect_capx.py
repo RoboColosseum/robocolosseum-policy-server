@@ -7,6 +7,7 @@ import socket
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +21,7 @@ from colosseum_policy_server import colosseum_pb2 as pb
 from colosseum_policy_server.backends.base import LocalModel
 from colosseum_policy_server.backends.inspect_capx import (
     YAM_READY_SEED, InspectCapxBackend, Sam3Launcher, _listening, yam_tool_urdf)
+from colosseum_policy_server.backends.kiro_client import IMAGE_NOTE, KiroClient
 
 # Six YAM arm joints (i2rt yam.urdf kinematics) ending at the gripper mount.
 YAM_URDF = """<?xml version="1.0"?>
@@ -567,3 +569,68 @@ def test_yam_capx_end_to_end_with_real_kinematics_and_policy(tmp_path):
                                           grippers=(0.1, 1.0), depth=False))
     np.testing.assert_allclose(stop[0, [6, 13]], [0, 1])
     assert backend.stop_reason == 'done'
+
+
+def ergo_capx_model():
+    return replace(yam_model(name='amazon-ergo-capx'), url='https://kiro.dev',
+                   backend_options={'robot_type': 'yam', 'llm_endpoint': 'kiro'})
+
+
+def test_amazon_ergo_capx_runs_on_the_host_kiro_login(tmp_path, fake_kiro):
+    backend, policies, _ = yam_backend(tmp_path, effort='low')
+    for request in ({'api_key': 'test-key'}, {'api_key': 'test-key', 'auth_method': 'kiro-cli'}):
+        with pytest.raises(ValueError, match='Kiro login'):
+            asyncio.run(backend.start_session(ergo_capx_model(), {'run_id': 'r', 'robot_type': 'yam', **request}))
+        assert backend.policy is None and policies == []
+    with pytest.raises(ValueError, match='account logins are not supported'):
+        start(backend, auth_method='kiro-cli')  # the Kiro login is Ergo's alone
+    without = replace(ergo_capx_model(), backend_options={'robot_type': 'yam'})
+    other = replace(yam_model(), backend_options={'robot_type': 'yam', 'llm_endpoint': 'kiro'})
+    for item, auth in ((without, {'auth_method': 'kiro-cli'}), (other, {'api_key': 'test-key'})):
+        with pytest.raises(ValueError, match='llm_endpoint kiro is required for amazon-ergo'):
+            asyncio.run(backend.start_session(item, {'run_id': 'r', 'robot_type': 'yam', **auth}))
+    assert backend.policy is None and policies == []
+
+    asyncio.run(backend.start_session(ergo_capx_model(), {'run_id': 'r', 'robot_type': 'yam',
+                                                          'auth_method': 'kiro-cli'}))
+    [policy] = policies
+    assert policy.kwargs['model'] == 'amazon-ergo' and policy.kwargs['wire'] == 'chat'
+    assert policy.kwargs['base_url'] == 'https://kiro.dev' and policy.kwargs['env'] == {}
+    assert policy.kwargs['effort'] == 'low'
+    assert isinstance(policy._client, KiroClient) and policy._client.model == 'amazon-ergo'
+
+
+def test_amazon_ergo_capx_end_to_end_through_kiro(tmp_path, fake_kiro):
+    """Real CapxPolicy and placo IK; Ergo's turns come from kiro-cli, never over HTTP."""
+    pytest.importorskip('placo')
+    from inspect_robots_capx import CapxPolicy
+    from inspect_robots_capx.kinematics import ArmKinematics
+
+    _, kiro_calls, replies = fake_kiro
+    replies({'text': "```python\nimport numpy as np\ndown = np.array([0.0, 0.0, 1.0, 0.0])\n"
+                     "left = solve_ik(np.array([0.30, 0.0, 0.12]), down, arm='left')\n"
+                     "move_to_joints(left, arm='left')\n```"},
+            {'text': 'FINISH'})
+    urdf = tmp_path / 'yam.urdf'
+    urdf.write_text(YAM_URDF.replace('<mesh filename="assets/gripper.stl"/>', '<box size="0.01 0.01 0.01"/>'))
+    backend = InspectCapxBackend({
+        'robot_type': 'yam', 'joint_low': JOINT_LOW * 2, 'joint_high': JOINT_HIGH * 2,
+        'joint_max_step': [0.15] * 12, 'gripper_open_value': 1, 'sensors': list(SENSORS),
+        'robot_notes': 'Dual YAM.', 'log_dir': str(tmp_path / 'logs'), 'urdf_path': str(urdf),
+    }, policy_factory=CapxPolicy, kinematics_factory=ArmKinematics, server_check=lambda url: None)
+    asyncio.run(backend.start_session(ergo_capx_model(), {'run_id': 'ergo', 'robot_type': 'yam',
+                                                          'auth_method': 'kiro-cli'}))
+
+    plan = [backend._infer(yam_observation(depth=False))]
+    while backend.pending is not None:
+        plan.append(backend._infer(yam_observation(step=150 * len(plan), depth=False)))
+    final = np.vstack(plan)[-1]
+    pose = backend._yam_forward('left', final[:6].astype(np.float64))
+    np.testing.assert_allclose(pose[:3, 3], [0.30, 0.0, 0.12], atol=0.006)
+
+    backend._infer(yam_observation(step=10_000, joints=np.r_[final[:6], final[7:13]], depth=False))
+    assert backend.stop_reason == 'done'
+    first, second = kiro_calls()
+    assert first['argv'][first['argv'].index('--model') + 1] == 'amazon-ergo'
+    assert 'move_arms(left=..., right=...)' in first['prompt'] and IMAGE_NOTE in first['prompt']
+    assert 'base64' not in first['prompt'] and 'move_to_joints(left' in second['prompt']

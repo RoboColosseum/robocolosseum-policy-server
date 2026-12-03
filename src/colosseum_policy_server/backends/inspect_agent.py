@@ -90,7 +90,9 @@ class InspectAgentBackend:
         providers = {"gpt-": ("openai", "OPENAI_API_KEY"),
                      "grok-": ("x-ai", "XAI_API_KEY"),
                      "claude-": ("anthropic", "ANTHROPIC_API_KEY"),
-                     "gemini-": ("google", "GEMINI_API_KEY")}
+                     "gemini-": ("google", "GEMINI_API_KEY"),
+                     # Amazon Ergo through kiro-cli on the host's Kiro login (kiro_client.py).
+                     "amazon-ergo": ("kiro", "KIRO_API_KEY")}
         if typed:
             provider, key_env, model_prefix = next(
                 ((value[0], value[1], prefix) for prefix, value in providers.items()
@@ -106,7 +108,8 @@ class InspectAgentBackend:
             identity = urlsplit(f"llm://{provider}/{model.name}")
         if model.url.startswith("https://huggingface.co/"):
             identity = urlsplit("llm://" + str(model.backend_options.get("agent_model", "")))
-        wires = {"openai": "responses", "x-ai": "chat", "anthropic": "messages", "google": "chat"}
+        wires = {"openai": "responses", "x-ai": "chat", "anthropic": "messages", "google": "chat",
+                 "kiro": "chat"}
         if identity.scheme != "llm" or identity.netloc not in wires or model.endpoint != "inprocess://inspect-agent":
             raise ValueError("inspect_agent requires an llm://provider/model identity")
         if self.control_mode != "eef_delta_pose":
@@ -165,12 +168,20 @@ class InspectAgentBackend:
         else:
             kwargs.setdefault("max_llm_calls", 30)
         auth_method = request.get("auth_method", "api-key")
-        if auth_method not in {"api-key", "claude-code"}:
+        if auth_method not in {"api-key", "claude-code", "kiro-cli"}:
             raise ValueError("Unsupported LLM authentication method")
         endpoint = settings.get("llm_endpoint", "router")
-        if endpoint not in {"router", "official", "antigravity"}:
-            raise ValueError("llm_endpoint must be router, official or antigravity")
+        if endpoint not in {"router", "official", "antigravity", "kiro"}:
+            raise ValueError("llm_endpoint must be router, official, antigravity or kiro")
         account = auth_method == "claude-code"
+        # kiro: the official Kiro CLI (kiro-cli) calls Amazon Ergo on this host's Kiro
+        # login; see kiro_client.py.
+        kiro = endpoint == "kiro"
+        if kiro != bool(typed and provider == "kiro"):
+            raise ValueError("llm_endpoint kiro is required for amazon-ergo models and only valid for them")
+        if kiro != (auth_method == "kiro-cli") or (kiro and request.get("api_key")):
+            raise ValueError("amazon-ergo runs on the Policy Server host's Kiro login and takes no API key: "
+                             "the Client sets llm_account_logins: {kiro: kiro-cli}")
         # antigravity: the official Antigravity CLI (agy) calls Gemini with the Client's
         # Gemini API key; see agy_client.py.
         if endpoint == "antigravity" and (not typed or provider != "google" or account):
@@ -190,6 +201,15 @@ class InspectAgentBackend:
                 claude_command=settings.get("claude_command"),
                 claude_timeout_s=settings.get("claude_timeout_s", 120),
             )
+        elif kiro:
+            # Inspect still builds its HTTP client, which KiroClient replaces below before any
+            # call; model.url is only the model identity and is never contacted. The client is
+            # made first, so a missing kiro-cli fails before an agent exists.
+            from .kiro_client import KiroClient
+            kiro_client = KiroClient(
+                api_model, command=settings.get("kiro_command"),
+                timeout_s=settings.get("kiro_timeout_s", 300), attempts=settings.get("kiro_attempts", 2))
+            kwargs.update(env={}, base_url=model.url.rstrip("/"), api_key_env=key_env)
         elif typed:
             api_key = request.get("api_key")
             if not isinstance(api_key, str) or not api_key.strip():
@@ -217,8 +237,8 @@ class InspectAgentBackend:
                 kwargs["transport"] = BearerTransport(api_key)
         try:
             wire = ("claude-code" if account
-                    # AgyClient reads the chat wire's messages (text and image_url parts).
-                    else "chat" if endpoint == "antigravity"
+                    # AgyClient and KiroClient read the chat wire's messages (text and image_url parts).
+                    else "chat" if endpoint == "antigravity" or kiro
                     else settings.get("api_format", wires[identity.netloc]))
             self.agent = factory(model=api_model if typed else f"{identity.netloc}/{identity.path.lstrip('/')}",
                                  wire=wire, wire_capture=False, **kwargs)
@@ -236,6 +256,13 @@ class InspectAgentBackend:
                     api_model, api_key=request["api_key"], command=settings.get("agy_command"),
                     timeout_s=settings.get("agy_timeout_s", 300), attempts=settings.get("agy_attempts", 2),
                     capture=getattr(self.agent, "_capture", None))
+                if hasattr(http_client, "close"):
+                    http_client.close()
+            if kiro:
+                # Same agent, prompts, tools and checks; only the model call goes through kiro-cli.
+                http_client = getattr(self.agent, "_client", None)
+                kiro_client._capture = getattr(self.agent, "_capture", None)
+                self.agent._client = kiro_client
                 if hasattr(http_client, "close"):
                     http_client.close()
         except Exception:

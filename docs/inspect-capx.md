@@ -21,7 +21,8 @@ backend. The Router registers three for SO-101: `claude-opus-5-5-capx`,
 `gpt-6-astra-capx` and `grok-4.7-capx`. All other LLM names keep using
 `inspect_agent`, so a single configuration can serve both, for example
 `grok-4.7` (tool-calling agent) and `grok-4.7-capx` (code as policy). The
-provider comes from the name prefix (`gpt-`, `grok-`, `claude-`). The model
+provider comes from the name prefix (`gpt-`, `grok-`, `claude-`, or
+`amazon-ergo` for Kiro; see [Amazon Ergo](amazon-ergo.md)). The model
 sent to the provider API is `backend_options.api_model`, and defaults to the
 name without `-capx`.
 
@@ -146,7 +147,8 @@ the `capx` mapping only to give CaP-X a different budget on purpose.
 
 Every provider, Claude included, uses the API key that the Client sends
 (`llm_api_keys`), through `llm_endpoint` (`router` or `official`). CaP-X does
-not accept account logins. The wire format defaults to Responses for OpenAI
+not accept account logins, except the Kiro login that `amazon-ergo-capx` runs
+on with `llm_endpoint: kiro` (see [Amazon Ergo](amazon-ergo.md)). The wire format defaults to Responses for OpenAI
 and Chat Completions for xAI and Anthropic. Set `capx_wire` to override it.
 
 Start the server:

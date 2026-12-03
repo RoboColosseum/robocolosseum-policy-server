@@ -1,14 +1,55 @@
-# Colosseum Policy Server: the five SO-101 VLAs, co-hosted on one Hopper GPU and reached over Tailscale.
+# Colosseum Policy Server: the five SO-101 VLAs, co-hosted on one Hopper GPU and reached over Tailscale,
+# plus LLM agents run in-process by the inspect_agent backend (joint-position control in degrees).
+# API keys come from the Client for each trial; never put them here. Requires `uv sync --extra agent`.
 host: 127.0.0.1
 port: 8000
 log_dir: local-policy-logs
 start_timeout_seconds: 600
 backend:
-  name: vla
+  name: auto   # VLA or LLM backend chosen per trial from the assigned model's model_type
   options:
     external_sensor: head_image
     wrist_sensor: left_image
-    http_timeout_seconds: 30
+    http_timeout_seconds: 85   # just under the Client deadline_ms (90000)
+    llm:
+      robot_type: so101
+      control_mode: joint_pos
+      sensors: [head_image, left_image]
+      # Degrees: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll (LeRobot so101_follower frame).
+      # Same calibrated range (minus 2 deg) as the Client's robocolosseum-client/configs/robot.so101.yaml.
+      # HOME arm (home_follower2). Lab arm (my_follower): [116.5, 102.0, 95.2, 99.5, 178.0], low negated.
+      joint_low: [-105.6, -100.8, -94.8, -93.3, -178.0]
+      joint_high: [105.6, 100.8, 94.8, 93.3, 178.0]
+      # Max change per control step, degrees. The gripper (0 closed .. 100 open) is capped at 5 per step.
+      joint_max_step: [1, 1, 1, 1, 2]
+      gripper_open_value: 1   # SO-101 requires 1 (100 = open)
+      robot_notes: >-
+        Single SO-101 follower arm (5 joints + gripper). head_image is a top camera looking down at
+        the workspace from the operator's side; left_image is a USB wrist camera on the gripper.
+        Joint angles are degrees in LeRobot's so101_follower calibration frame.
+      effort: low
+      images: always
+      # Send every camera frame. The default (2) stubs older frames out of the history, which
+      # Claude Fable 5.2 / Opus 5.5 reject: their thinking blocks are bound to the unedited prefix.
+      image_horizon: null
+      # Claude Code login path only: per-call CLI timeout (default 120s). Keep just under the
+      # Client deadline_ms (180000) so full-history Claude calls late in a trial can finish.
+      claude_timeout_s: 170
+      log_dir: agent-logs
+      # `claude` is on PATH (~/.local/bin/claude); set an absolute path here only if that changes.
+      # claude-fable-5-2 through the Claude Code login needs Claude Code 2.1.290 or newer.
+      # claude_command: /absolute/path/to/claude
+    # CaP-X code-as-policy LLMs ("-capx" names; docs/inspect-capx.md). Shares the llm options above.
+    # Requires the capx extra (installed instead of agent). SAM3 runs in the NSCC so101 job as the
+    # sixth family (MODELS=...:sam3, port 9106) and is reached directly over Tailscale, not via a relay.
+    # On this Mac, run_nscc_eval.sh starts the Policy Server in the colosseum-policy-capx env when
+    # sam3_url is set below. SAM3 runs on the minghui host; run_nscc_eval.sh forwards this local port
+    # to it over compressed SSH (http://colosseum-so101:9106 also works, but is far too slow from home).
+    capx:
+      urdf_path: /Users/sangnguyen/Workspace/SO101-urdf/so101_new_calib.urdf   # lab: /home/magiclab/Workspace/SO101-urdf/...
+      sam3_url: http://127.0.0.1:9206
+      capx_camera: head_image
+      capx_depth: false   # iPhone top camera (and librealsense crashes on macOS); true with the lab D435
 models:
   # 30 Hz: trained on the MolmoAct2 SO-100/101 dataset mix (1,220 LeRobot datasets, ~92% recorded at 30 fps).
   - name: molmoact2-so101
@@ -48,7 +89,7 @@ models:
     revision: "e312be81e90c56a55bcb26b57429bd39a335b449"
     action_space: joint_position
     action_dim: 6
-    control_hz: 15
+    control_hz: 30
     max_horizon: 30
     endpoint: http://127.0.0.1:9204   # relay -> colosseum-so101:9104
     backend_options: {robot_type: so101, adapter: molmoact2_so101}
@@ -64,3 +105,129 @@ models:
     max_horizon: 50
     endpoint: http://127.0.0.1:9205   # relay -> colosseum-so101:9105
     backend_options: {robot_type: so101, adapter: lingbot_so101}
+  # LLM agents. The Router's LLM control_hz governs inference and Client pacing; the local rate is only
+  # a required value. All other public fields must match the Router's model descriptor exactly. If the
+  # Router registers a relay URL or rig-suffixed name, keep those as name/url and set
+  # backend_options.api_model to the provider's unsuffixed model ID.
+  - name: gpt-6-astra
+    model_type: llm
+    url: https://api.yhlxj.ai/v1   # as the Router registers it; calls still go to api_base_url
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 10
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101, api_base_url: https://api.openai.com/v1, image_horizon: 2}
+  # The Router names this one with hyphens, so send OpenAI's dotted model ID explicitly.
+  - name: gpt-6-2-astra
+    model_type: llm
+    url: https://api.yhlxj.ai/v1   # as the Router registers it; calls still go to api_base_url
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 10
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101, api_model: gpt-6.2-astra, api_base_url: https://api.openai.com/v1, image_horizon: 2}
+  - name: grok-4.7
+    model_type: llm
+    url: https://api.yhlxj.ai/v1   # as the Router registers it; calls still go to api_base_url
+    revision: "4.7"
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 10
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101, api_base_url: https://api.x.ai/v1, image_horizon: 2}
+  - name: claude-opus-5-5
+    model_type: llm
+    url: https://api.yhlxj.ai
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 10
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101, api_base_url: https://api.anthropic.com/v1}
+  - name: claude-fable-5-2
+    model_type: llm
+    url: https://api.yhlxj.ai   # as the Router registers it; calls still go to api_base_url
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 10
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101, api_base_url: https://api.anthropic.com/v1}
+  # SO-101 port of the YAM gemini-4-hydrogen entry (action_dim 6; joint_max_step above replaces max_speed_frac).
+  # llm_endpoint: antigravity runs Gemini through the agy CLI (backends/agy_client.py) with GEMINI_API_KEY.
+  - name: gemini-4-hydrogen
+    model_type: llm
+    url: https://generativelanguage.googleapis.com/v1beta
+    revision: '0'
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 10
+    max_horizon: 180   # must match the Router's SO-101 descriptor (Router sent 180 on 2026-11-26)
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101, image_horizon: 2, llm_endpoint: antigravity, effort: low}
+  - name: gemini-4-neon
+    model_type: llm
+    url: https://generativelanguage.googleapis.com/v1beta
+    revision: '0'
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 10
+    max_horizon: 180   # must match the Router's SO-101 descriptor (Router sent 180 on 2026-11-26)
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101, image_horizon: 2, llm_endpoint: antigravity, effort: low}
+  # Amazon Ergo (text-only) as CaP-X: it writes code that calls SAM3 (segment) and IK, so it can locate
+  # objects without seeing images. llm_endpoint: kiro runs it through the kiro-cli CLI
+  # (backends/kiro_client.py, docs/amazon-ergo.md) on this host's Kiro login. Not on the Router: offline
+  # evals only, with llm_account_logins: {kiro: kiro-cli} in the Client.
+  - name: amazon-ergo-capx
+    model_type: llm
+    url: https://kiro.dev   # identity only; never contacted
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 10
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101, llm_endpoint: kiro, kiro_timeout_s: 240}
+  # CaP-X: Router name uses hyphens, so send the provider's model ID explicitly. The Router URL is
+  # identity only; the Client's xAI key goes to the official API through api_base_url.
+  # - name: grok-4-7-capx
+    # model_type: llm
+    # url: https://api.yhlxj.ai/v1
+    # revision: rig-v1
+    # action_space: joint_position
+    # action_dim: 6
+    # control_hz: 10
+    # max_horizon: 150
+    # endpoint: inprocess://inspect-agent
+    # backend_options: {robot_type: so101, api_model: grok-4.7, api_base_url: https://api.x.ai/v1}
+  # Names and URLs follow the Router's pattern for grok-4-7-capx (yhlxj relay URLs, as in
+  # configs/local-runtime-yhlxj.yaml.example). If the Router differs, its "requested:" log line shows how.
+  # - name: gpt-6-astra-capx
+    # model_type: llm
+    # url: https://api.yhlxj.ai/v1
+    # revision: rig-v1
+    # action_space: joint_position
+    # action_dim: 6
+    # control_hz: 10
+    # max_horizon: 150
+    # endpoint: inprocess://inspect-agent
+    # backend_options: {robot_type: so101, api_model: gpt-6-astra, api_base_url: https://api.openai.com/v1}
+  # CaP-X accepts API keys only: needs ANTHROPIC_API_KEY in the Client (a Claude Code login fails at start).
+  # - name: claude-opus-5-5-capx
+    # model_type: llm
+    # url: https://api.yhlxj.ai
+    # revision: rig-v1
+    # action_space: joint_position
+    # action_dim: 6
+    # control_hz: 10
+    # max_horizon: 150
+    # endpoint: inprocess://inspect-agent
+    # backend_options: {robot_type: so101, api_model: claude-opus-5-5, api_base_url: https://api.anthropic.com/v1}

@@ -550,3 +550,59 @@ async def test_yam_agent_example_routes_every_llm(tmp_path, fake_agy):
         assert backend.active.robot.action_dim == 14
         assert backend.active.gripper_indices == [6, 13]
         await backend.end_session()
+
+
+def ergo_model():
+    return LocalModel.from_mapping(dict(name='amazon-ergo', model_type='llm', url='https://kiro.dev',
+        revision='rig-v1', endpoint='inprocess://inspect-agent', action_space='joint_position',
+        action_dim=8, control_hz=15, max_horizon=2, backend_options={'llm_endpoint': 'kiro'}))
+
+
+async def test_amazon_ergo_agent_runs_through_the_host_kiro_login(tmp_path, fake_kiro):
+    _, kiro_calls, replies = fake_kiro
+    replies({'text': json.dumps({'content': 'Move joint1', 'tool_calls': [{'name': 'move_joints',
+             'arguments': {'targets': {'joint1': .03}, 'note': 'Move toward target.'}}]})})
+    backend = InspectAgentBackend(options(tmp_path), agent_factory=factory(
+        lambda request: pytest.fail('amazon-ergo must not be called over HTTP')))
+    item = ergo_model()
+    await backend.start_session(item, {'run_id': 'ergo', 'auth_method': 'kiro-cli'})
+    actions = await backend.infer(item, observation())
+    assert actions.shape == (2, 8)
+    [call] = kiro_calls()
+    argv = call['argv']
+    assert argv[argv.index('--model') + 1] == 'amazon-ergo' and argv[argv.index('--effort') + 1] == 'low'
+    assert 'Move joint1 slightly' in call['prompt'] and '[camera image omitted' in call['prompt']
+    await backend.end_session()
+
+
+@pytest.mark.parametrize('name,request_extra', [
+    ('amazon-ergo', {'api_key': 'test'}),                              # a Client key, no host login
+    ('amazon-ergo', {'auth_method': 'kiro-cli', 'api_key': 'test'}),
+    ('grok-4.7', {'auth_method': 'kiro-cli'}),                         # the Kiro login is Ergo's alone
+])
+async def test_kiro_login_is_only_for_amazon_ergo(tmp_path, fake_kiro, name, request_extra):
+    backend = InspectAgentBackend(options(tmp_path), agent_factory=factory(lambda r: pytest.fail('no call')))
+    item = ergo_model() if name == 'amazon-ergo' else model()
+    with pytest.raises(ValueError, match='Kiro login'):
+        await backend.start_session(item, {'run_id': 'r', **request_extra})
+    assert backend.agent is None
+
+
+@pytest.mark.parametrize('name,endpoint', [('amazon-ergo', 'router'), ('amazon-ergo', 'antigravity'),
+                                           ('grok-4.7', 'kiro')])
+async def test_llm_endpoint_kiro_goes_with_amazon_ergo(tmp_path, fake_kiro, name, endpoint):
+    backend = InspectAgentBackend(options(tmp_path), agent_factory=factory(lambda r: pytest.fail('no call')))
+    base = ergo_model() if name == 'amazon-ergo' else model()
+    item = LocalModel.from_mapping({**base.__dict__, 'launcher': [], 'backend_options': {'llm_endpoint': endpoint}})
+    auth = {'auth_method': 'kiro-cli'} if name == 'amazon-ergo' else {'api_key': 'test'}
+    with pytest.raises(ValueError, match='llm_endpoint kiro is required for amazon-ergo'):
+        await backend.start_session(item, {'run_id': 'r', **auth})
+    assert backend.agent is None
+
+
+async def test_missing_kiro_cli_fails_before_an_agent_exists(tmp_path):
+    backend = InspectAgentBackend({**options(tmp_path), 'kiro_command': '/nonexistent/kiro-cli'},
+                                  agent_factory=factory(lambda r: pytest.fail('no call')))
+    with pytest.raises(ValueError, match='cli.kiro.dev/install'):
+        await backend.start_session(ergo_model(), {'run_id': 'r', 'auth_method': 'kiro-cli'})
+    assert backend.agent is None

@@ -49,10 +49,12 @@ from ..tensors import tensor_to_numpy
 CAPX_SUFFIX = "-capx"
 PROVIDERS = {"gpt-": ("openai", "OPENAI_API_KEY"),
              "grok-": ("x-ai", "XAI_API_KEY"),
-             "claude-": ("anthropic", "ANTHROPIC_API_KEY")}
+             "claude-": ("anthropic", "ANTHROPIC_API_KEY"),
+             # Amazon Ergo through kiro-cli on the host's Kiro login (kiro_client.py).
+             "amazon-ergo": ("kiro", "KIRO_API_KEY")}
 # capx speaks the OpenAI chat or Responses wire; Anthropic is reached through
-# its OpenAI-compatible chat endpoint.
-DEFAULT_WIRES = {"openai": "responses", "x-ai": "chat", "anthropic": "chat"}
+# its OpenAI-compatible chat endpoint. KiroClient reads chat-wire messages.
+DEFAULT_WIRES = {"openai": "responses", "x-ai": "chat", "anthropic": "chat", "kiro": "chat"}
 CAPX_OPTIONS = ("effort", "temperature", "max_llm_calls", "max_code_failures", "max_speed_frac",
                 "gripper_speed_frac", "image_horizon", "prior_learnings", "transcript_echo",
                 "sam3_url", "graspnet_url", "request_timeout_s")
@@ -322,28 +324,46 @@ class InspectCapxBackend:
         if sam3_command is None:
             (self.server_check or _check_server)(sam3_url)
 
-        # CaP-X runs on provider API keys only (Claude included); account logins are
-        # not part of this backend.
-        if request.get("auth_method", "api-key") != "api-key":
-            raise ValueError("CaP-X models use the Client's API key; account logins are not supported")
-        api_key = request.get("api_key")
-        if not isinstance(api_key, str) or not api_key.strip():
-            raise ValueError("Client must supply its API key for this LLM")
-        official = OFFICIAL_LLM_URLS[provider]
         endpoint = settings.get("llm_endpoint", "router")
-        if endpoint not in {"router", "official"}:
-            raise ValueError("llm_endpoint must be router or official")
-        base_url = str(settings.get("api_base_url")
-                       or (official if endpoint == "official" else model.url)).rstrip("/")
-        if settings.get("api_base_url") and base_url != official:
-            raise ValueError("api_base_url override must be the selected provider's official API URL")
-        if provider == "anthropic" and not urlsplit(base_url).path.strip("/"):
-            base_url += "/v1"
-        wire = settings.get("capx_wire", DEFAULT_WIRES[provider])
-        if wire not in {"chat", "responses"}:
-            raise ValueError("capx_wire must be chat or responses")
-        kwargs.update(model=api_model, wire=wire, base_url=base_url, api_key_env=key_env,
-                      env={key_env: api_key})
+        if endpoint not in {"router", "official", "kiro"}:
+            raise ValueError("llm_endpoint must be router, official or kiro")
+        if (endpoint == "kiro") != (provider == "kiro"):
+            raise ValueError("llm_endpoint kiro is required for amazon-ergo models and only valid for them")
+        auth_method = request.get("auth_method", "api-key")
+        kiro_client = None
+        if endpoint == "kiro":
+            # Amazon Ergo: kiro-cli on the Policy Server host's Kiro login. capx still builds
+            # its HTTP client, which KiroClient replaces before any call; model.url is only
+            # the model identity and is never contacted.
+            if auth_method != "kiro-cli" or request.get("api_key"):
+                raise ValueError("amazon-ergo runs on the Policy Server host's Kiro login and takes no "
+                                 "API key: the Client sets llm_account_logins: {kiro: kiro-cli}")
+            from .kiro_client import KiroClient
+            kiro_client = KiroClient(api_model, command=settings.get("kiro_command"),
+                                     timeout_s=settings.get("kiro_timeout_s", 300),
+                                     attempts=settings.get("kiro_attempts", 2))
+            kwargs.update(model=api_model, wire="chat", base_url=model.url.rstrip("/"),
+                          api_key_env=key_env, env={})
+        else:
+            # Every other provider runs on the Client's API key (Claude included); account
+            # logins are not part of this backend.
+            if auth_method != "api-key":
+                raise ValueError("CaP-X models use the Client's API key; account logins are not supported")
+            api_key = request.get("api_key")
+            if not isinstance(api_key, str) or not api_key.strip():
+                raise ValueError("Client must supply its API key for this LLM")
+            official = OFFICIAL_LLM_URLS[provider]
+            base_url = str(settings.get("api_base_url")
+                           or (official if endpoint == "official" else model.url)).rstrip("/")
+            if settings.get("api_base_url") and base_url != official:
+                raise ValueError("api_base_url override must be the selected provider's official API URL")
+            if provider == "anthropic" and not urlsplit(base_url).path.strip("/"):
+                base_url += "/v1"
+            wire = settings.get("capx_wire", DEFAULT_WIRES[provider])
+            if wire not in {"chat", "responses"}:
+                raise ValueError("capx_wire must be chat or responses")
+            kwargs.update(model=api_model, wire=wire, base_url=base_url, api_key_env=key_env,
+                          env={key_env: api_key})
 
         self.log_dir = Path(settings.get("log_dir", "agent-logs"))
         self.log_id = uuid4().hex  # Never use a peer's run_id as a path.
@@ -360,6 +380,12 @@ class InspectCapxBackend:
         if factory is None:
             from inspect_robots_capx import CapxPolicy as factory
         self.policy = factory(**kwargs)
+        if kiro_client is not None:
+            # Same prompts, sandbox and checks; only the model call goes through kiro-cli.
+            http_client = getattr(self.policy, "_client", None)
+            self.policy._client = kiro_client
+            if hasattr(http_client, "close"):
+                http_client.close()
 
     @staticmethod
     def _sam3_command(settings, url):
