@@ -1,8 +1,8 @@
 """Stateful Inspect Robots LLM policy behind Colosseum's Local Protocol.
 
 Robot drivers stay on the Client: it executes Franka commands, bimanual YAM
-joint/EE commands, or SO101 joint/EEF commands. Optional Inspect dependencies
-load on session startup.
+joint/EE commands, SO101 joint/EEF commands, or bimanual SO101 joint commands.
+Optional Inspect dependencies load on session startup.
 """
 from __future__ import annotations
 
@@ -33,6 +33,11 @@ OFFICIAL_LLM_URLS = {
 }
 YAM_EEF_LABELS = tuple(f'{side}_{axis}' for side in ('left', 'right')
                        for axis in ('x', 'y', 'z', 'yaw', 'pitch', 'roll', 'gripper'))
+# Robots whose grippers are continuous 0..gripper_high and whose per-step limit
+# covers the grippers as well as the joints (SO101 grippers move 0..100).
+SO101_ROBOTS = {'so101', 'bi_so101'}
+# Robots that need one overhead and two wrist cameras.
+THREE_CAMERA_ROBOTS = {'yam', 'bi_so101'}
 
 
 def create_backend(options: Mapping[str, Any]) -> "InspectAgentBackend":
@@ -118,12 +123,14 @@ class InspectAgentBackend:
             self.open_value = settings.get("gripper_open_value")
             if type(self.open_value) is not int or self.open_value not in {0, 1}:
                 raise ValueError("declare gripper_open_value as 0 or 1 for the Client driver")
-            if self.robot.name in {'yam', 'so101'} and self.open_value != 1:
+            if self.robot.name in {'yam', *SO101_ROBOTS} and self.open_value != 1:
                 raise ValueError(f'{self.robot.name} requires gripper_open_value: 1')
-        default_sensors = ['head_image', 'left_image', 'right_image'] if self.robot.name == 'yam' else ['head_image', 'left_image']
+        three = self.robot.name in THREE_CAMERA_ROBOTS
+        default_sensors = ['head_image', 'left_image', 'right_image'] if three else ['head_image', 'left_image']
         self.sensors = tuple(settings.get("sensors", default_sensors))
-        if self.robot.name == 'yam' and set(self.sensors) != set(default_sensors):
-            raise ValueError('YAM requires head_image, left_image and right_image')
+        if three and set(self.sensors) != set(default_sensors):
+            name = 'YAM' if self.robot.name == 'yam' else 'Bimanual SO101'
+            raise ValueError(f'{name} requires head_image, left_image and right_image')
         if self.control_mode != "eef_delta_pose":
             self.joint_low = self.robot.pack(self.low, np.zeros(self.gripper_count))
             self.joint_high = self.robot.pack(
@@ -305,7 +312,7 @@ class InspectAgentBackend:
                         *((StateField('eef_state', (14,), 'm+rad+normalized'),) if self.eef_mode else ())))),
                 docs=self.docs + f"\nAction order: {', '.join(YAM_EEF_LABELS if self.eef_mode else self.robot.labels)}. "
                     + (f"Gripper: 0 closed, {self.robot.gripper_high:g} open. " if self.robot.name == 'so101'
-                       else "Grippers: 0 closed, 1 open. ")
+                       else f"Grippers: 0 closed, {self.robot.gripper_high:g} open. ")
                     + "Motion may be truncated to max_horizon; use the next measured state to replan."
                     + (" Each arm's EE x/y/z is metres in its own base frame; yaw/pitch/roll "
                        "are radians relative to reset orientation. Verify eef_state after moving."
@@ -347,7 +354,7 @@ class InspectAgentBackend:
         else:
             previous = np.vstack((position, actions[:-1]))
             step_indices = (self.robot.joint_indices + self.robot.gripper_indices
-                            if self.robot.name == 'so101' else self.robot.joint_indices)
+                            if self.robot.name in SO101_ROBOTS else self.robot.joint_indices)
             step_limits = self.action_max_step[list(step_indices)]
             delta = actions[:, step_indices] - previous[:, step_indices]
             exceeded = np.abs(delta) > step_limits + 1e-7
@@ -358,7 +365,7 @@ class InspectAgentBackend:
                 f'target={actions[row, step_indices[j]]:.6f}, '
                 f'delta={delta[row, j]:.6f}, limit={step_limits[j]:.6f}'
                 for row, j in zip(*np.nonzero(exceeded)))
-            kind = 'action' if self.robot.name == 'so101' else 'joint'
+            kind = 'action' if self.robot.name in SO101_ROBOTS else 'joint'
             error = f"agent actions exceed per-step {kind} limits: " + details
             logging.getLogger(__name__).error('%s', error)
             raise ValueError(error)
