@@ -144,8 +144,14 @@ uv run --no-sync python -m dream.check          # prints the address to use
 DREAM_GATEWAY_URL=<that address> uv run --no-sync colosseum-policy-local --config configs/local-runtime-bi-so101.yaml
 ```
 
-and run one Dream-1 trial from the Client with `test: true`. Fix any joint the
-check flags with `joint_sign` / `joint_zero_deg` before scoring trials.
+then run comparisons from the Client with `test: false` until this terminal
+shows `model_ready` for `dream-1`. On that trial the real arms follow the check's
+scripted motion instead of the model (`test: true` would drive the synthetic
+robot and check nothing). Abort that comparison afterwards
+(`colosseum-robot <config> --abort <evaluation id>`, reason "Dream joint check")
+so it is not scored, and restart the Policy Server without `DREAM_GATEWAY_URL`.
+Fix any joint the check flags with `joint_sign` / `joint_zero_deg` before
+scoring Dream-1 trials.
 
 Known limits:
 
