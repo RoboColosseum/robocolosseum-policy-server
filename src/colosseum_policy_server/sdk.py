@@ -25,6 +25,7 @@ LOG = logging.getLogger(__name__)
 ROBOT_PRESETS: dict[str, dict] = {
     "yam": {"action_spaces": ("joint_position",), "control_hz": 30, "max_horizon": 50},
     "so101": {"action_spaces": ("joint_position",), "control_hz": 30, "max_horizon": 50},
+    "bi_so101": {"action_spaces": ("joint_position",), "control_hz": 30, "max_horizon": 50},
     "franka": {"action_spaces": ("joint_position",), "control_hz": 15, "max_horizon": 16},
     "earth_rover_mini_plus": {"action_spaces": ("base_velocity",), "control_hz": 10, "max_horizon": 10},
 }

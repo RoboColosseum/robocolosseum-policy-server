@@ -6,6 +6,7 @@ dist/
 *.egg-info/
 configs/policy.yaml
 configs/local-runtime-yam-*.yaml
+configs/local-runtime-bi-so101.yaml
 agent-logs/
 local-policy-logs/
 local-receipts.jsonl

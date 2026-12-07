@@ -1,0 +1,95 @@
+# Bimanual SO-ARM101 (robot_type bi_so101): the frontier LLMs and Dream-1.
+# Setup, credentials and start: docs/bi-so101.md.
+# LLM API keys come from the Client for each trial; never put them here.
+# Dream-1's key is read by the dream client from DREAM_API_KEY or ~/.dreamlabs/credentials.
+host: 127.0.0.1
+port: 8000
+log_dir: local-policy-logs
+start_timeout_seconds: 600
+backend:
+  name: auto
+  options:
+    llm:
+      robot_type: bi_so101
+      # REQUIRED: 10 finite values each, left arm then right arm, in LeRobot calibrated
+      # degrees: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll.
+      # joint_low/joint_high are the rig's safe operating limits; joint_max_step is the
+      # largest change per 30 Hz step. Match the Client's calibration.
+      joint_low: null
+      joint_high: null
+      joint_max_step: null
+      # Grippers are 0 closed to 100 open, at most 5 per step.
+      gripper_open_value: 1
+      sensors: [head_image, left_image, right_image]
+      # REQUIRED: describe the base mounting, joint directions, home pose, the three
+      # camera views and the workspace.
+      robot_notes: ""
+      effort: low
+      max_llm_calls: 30
+      max_speed_frac: 0.1
+      log_dir: agent-logs
+    dreamlabs:
+      checkpoint: dreamlabs/dream-1-beta
+      # Client LeRobot degrees to the radians of Dream's SO-101 arm model (so101_faas):
+      # radians = sign * (degrees - zero), 10 values each, left arm first. The defaults
+      # (all 1, all 0) take LeRobot's calibrated zero as the arm model's zero, which is
+      # NOT verified on a real rig. Check before a trial: docs/bi-so101.md.
+      # joint_sign: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+      # joint_zero_deg: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+models:
+  # Every descriptor field except control_hz must match the Router registration exactly.
+  - name: claude-fable-5-2
+    model_type: llm
+    runtime_profile: inspect-agent-v1
+    url: https://api.yhlxj.ai
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 12
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: bi_so101
+      api_auth: bearer
+  - name: gpt-6-2-astra
+    model_type: llm
+    runtime_profile: inspect-agent-v1
+    url: https://api.yhlxj.ai/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 12
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: bi_so101
+  # The Router registers Gemini with this url, revision '0' and max_horizon 180.
+  # llm_endpoint: antigravity calls it through the official Antigravity CLI (agy) with the
+  # Client's Gemini API key (llm_api_keys.google); see docs/inspect-agent.md.
+  - name: gemini-4-neon
+    model_type: llm
+    url: https://generativelanguage.googleapis.com/v1beta
+    revision: '0'
+    action_space: joint_position
+    action_dim: 12
+    control_hz: 30
+    max_horizon: 180
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: bi_so101
+      llm_endpoint: antigravity
+  # Dream-1 runs on Dream Labs' API: no local GPU. On this robot it needs Dream's IK
+  # library as well as the dreamlabs extra (docs/bi-so101.md).
+  - name: dream-1
+    model_type: vla
+    url: https://huggingface.co/dreamlabs/dream-1
+    revision: '0000000000000000000000000000000000000000'
+    subfolder: /
+    action_space: joint_position
+    action_dim: 12
+    control_hz: 30
+    max_horizon: 48
+    endpoint: ws://127.0.0.1:8000
+    backend_options:
+      backend: dreamlabs
+      robot_type: bi_so101
