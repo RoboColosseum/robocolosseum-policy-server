@@ -542,7 +542,8 @@ async def test_yam_agent_example_routes_every_llm(tmp_path, fake_agy):
     from colosseum_policy_server.backends.auto import AutoBackend
     cfg = RuntimeConfig.from_yaml(Path(__file__).parents[1] / 'configs/local-runtime-yam-agent.yaml.example')
     assert {m.name for m in cfg.models.values()} == {'grok-4.7', 'claude-opus-5-5', 'claude-fable-5-2',
-                                                      'gpt-6-astra', 'gemini-4-hydrogen'}
+                                                      'gpt-6-astra', 'gemini-4-hydrogen', 'qwen4-max',
+                                                      'kimi-k3.1-pro'}
     backend = AutoBackend({'llm': yam_options(tmp_path)})
     for item in cfg.models.values():
         await backend.start_session(item, {'run_id': 'config', 'api_key': 'test', 'robot_type': 'yam'})
