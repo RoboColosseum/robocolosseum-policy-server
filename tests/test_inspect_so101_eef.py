@@ -170,3 +170,22 @@ def test_relay_override_rejects_provider_crossing_and_relay_inference(tmp_path):
         asyncio.run(backend.start_session(configured('claude-opus-5-5', 'https://api.openai.com/v1'), request))
     with pytest.raises(ValueError, match='official API URL'):
         asyncio.run(backend.start_session(configured('gpt-6-astra', 'https://api.yhlxj.ai/v1'), request))
+
+
+@pytest.mark.parametrize('url', ['https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1',
+                                 'https://cn-beijing.maas.qwencloudapi.com/compatible-mode/v1'])
+def test_qwen_cloud_is_an_official_url_for_eef(tmp_path, url):
+    seen = {}
+    backend = InspectAgentBackend({'log_dir': str(tmp_path)},
+                                  agent_factory=lambda **kwargs: seen.update(kwargs) or Agent())
+    asyncio.run(backend.start_session(model('qwen4-35b-a3b', url),
+                                      {'run_id': 'run', 'robot_type': 'so101', 'api_key': 'key'}))
+    assert seen['base_url'] == url and seen['model'] == 'qwen4-35b-a3b'
+    asyncio.run(backend.end_session())
+
+
+def test_qwen_through_a_relay_is_refused_for_eef(tmp_path):
+    backend = InspectAgentBackend({'log_dir': str(tmp_path)}, agent_factory=lambda **_: Agent())
+    with pytest.raises(ValueError, match='official API URL'):
+        asyncio.run(backend.start_session(model('qwen4-35b-a3b', 'https://api.yhlxj.ai/v1'),
+                                          {'run_id': 'run', 'robot_type': 'so101', 'api_key': 'key'}))
