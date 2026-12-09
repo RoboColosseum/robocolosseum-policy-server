@@ -93,6 +93,8 @@ llm_api_keys:
   xai: env:XAI_API_KEY
   anthropic: env:ANTHROPIC_API_KEY
   google: env:GEMINI_API_KEY
+  alibaba: env:DASHSCOPE_API_KEY   # Qwen (Alibaba Model Studio)
+  moonshot: env:MOONSHOT_API_KEY   # Kimi (Moonshot AI)
 ```
 
 Direct key strings are also accepted. `env:VARIABLE` keeps keys outside YAML.
@@ -124,6 +126,26 @@ SSH tunnel or a TLS proxy for a remote Robot Client.
 | `grok-4.7` | `https://api.x.ai/v1` | Chat Completions |
 | `claude-opus-5-5` | `https://api.anthropic.com/v1` | Messages |
 | `gemini-4-hydrogen` | Antigravity CLI (`agy`), or `https://generativelanguage.googleapis.com/v1beta/openai` | `agy -p`, or Chat Completions |
+| `qwen4-max` | `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` (China: `https://dashscope.aliyuncs.com/compatible-mode/v1`) | Chat Completions |
+| `kimi-k3.1-pro` | `https://api.moonshot.ai/v1` (China: `https://api.moonshot.cn/v1`) | Chat Completions |
+
+### Qwen 4 and Kimi K3.1 Pro
+
+`qwen*` models use the Client's `alibaba` key (Alibaba Model Studio) and `kimi-*`
+models its `moonshot` key (Moonshot AI). The Router registers both with their
+international URL above, `revision: rig-v1` and `max_horizon: 150`; configure
+exactly those. Keys belong to one region: a China-region key fails on the
+international URL, so set `api_base_url` to the provider's China URL in that
+model's `backend_options` (the Router URL stays the model identity). Any other
+`api_base_url` is refused.
+
+Both models think on every call. Kimi K3.1 Pro always thinks and refuses a
+request whose earlier tool-call turns lost their `reasoning_content`; Qwen4-Max
+expects its reasoning passed back as-is. For these two providers the backend
+keeps each reply's `reasoning_content` on the assistant turn it stores
+(`keep_reasoning`, default true for them; false turns it off) and reads the
+reply's token usage. `effort: low` is sent as `reasoning_effort: low`, which both
+accept. Kimi fixes `temperature`, so do not set one.
 
 Gemini needs a Client with the `google` key provider (`GEMINI_API_KEY`). The
 Router registers it as policyId `gemini-4-hydrogen-yam` and sends the model name

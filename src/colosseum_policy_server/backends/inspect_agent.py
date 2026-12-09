@@ -30,7 +30,29 @@ OFFICIAL_LLM_URLS = {
     'x-ai': 'https://api.x.ai/v1',
     'anthropic': 'https://api.anthropic.com/v1',
     'google': 'https://generativelanguage.googleapis.com/v1beta/openai',
+    'alibaba': 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+    'moonshot': 'https://api.moonshot.ai/v1',
 }
+# Other official endpoints of a provider, chosen with api_base_url. Model Studio and Moonshot keys
+# belong to one region (an international key fails on the China endpoint and the other way round).
+REGIONAL_LLM_URLS = {
+    'alibaba': ('https://dashscope.aliyuncs.com/compatible-mode/v1',),
+    'moonshot': ('https://api.moonshot.cn/v1',),
+}
+# Model name prefix -> (provider, API-key variable). Qwen is Alibaba Model Studio, Kimi is Moonshot AI.
+LLM_PROVIDERS = {"gpt-": ("openai", "OPENAI_API_KEY"),
+                 "grok-": ("x-ai", "XAI_API_KEY"),
+                 "claude-": ("anthropic", "ANTHROPIC_API_KEY"),
+                 "gemini-": ("google", "GEMINI_API_KEY"),
+                 "qwen": ("alibaba", "DASHSCOPE_API_KEY"),
+                 "kimi-": ("moonshot", "MOONSHOT_API_KEY")}
+# Thinking models whose reasoning must stay on each assistant turn (see chat_reasoning.py).
+REASONING_PROVIDERS = {'alibaba', 'moonshot'}
+
+
+def official_llm_urls(provider):
+    """Every official API base URL of a provider; the first is the default."""
+    return (OFFICIAL_LLM_URLS[provider], *REGIONAL_LLM_URLS.get(provider, ()))
 YAM_EEF_LABELS = tuple(f'{side}_{axis}' for side in ('left', 'right')
                        for axis in ('x', 'y', 'z', 'yaw', 'pitch', 'roll', 'gripper'))
 # Robots whose grippers are continuous 0..gripper_high and whose per-step limit
@@ -92,10 +114,7 @@ class InspectAgentBackend:
             raise ValueError(f"unsupported LLM control_mode {self.control_mode!r}")
         identity = urlsplit(model.url)
         typed = model.model_type == "llm"
-        providers = {"gpt-": ("openai", "OPENAI_API_KEY"),
-                     "grok-": ("x-ai", "XAI_API_KEY"),
-                     "claude-": ("anthropic", "ANTHROPIC_API_KEY"),
-                     "gemini-": ("google", "GEMINI_API_KEY")}
+        providers = LLM_PROVIDERS
         if typed:
             provider, key_env, model_prefix = next(
                 ((value[0], value[1], prefix) for prefix, value in providers.items()
@@ -111,7 +130,8 @@ class InspectAgentBackend:
             identity = urlsplit(f"llm://{provider}/{model.name}")
         if model.url.startswith("https://huggingface.co/"):
             identity = urlsplit("llm://" + str(model.backend_options.get("agent_model", "")))
-        wires = {"openai": "responses", "x-ai": "chat", "anthropic": "messages", "google": "chat"}
+        wires = {"openai": "responses", "x-ai": "chat", "anthropic": "messages", "google": "chat",
+                 "alibaba": "chat", "moonshot": "chat"}
         if identity.scheme != "llm" or identity.netloc not in wires or model.endpoint != "inprocess://inspect-agent":
             raise ValueError("inspect_agent requires an llm://provider/model identity")
         if self.control_mode != "eef_delta_pose":
@@ -208,9 +228,9 @@ class InspectAgentBackend:
             official = OFFICIAL_LLM_URLS[provider]
             base_url = str(settings.get("api_base_url")
                            or (official if endpoint in {"official", "antigravity"} else model.url)).rstrip("/")
-            if settings.get("api_base_url") and base_url != official:
+            if settings.get("api_base_url") and base_url not in official_llm_urls(provider):
                 raise ValueError("api_base_url override must be the selected provider's official API URL")
-            if self.control_mode == "eef_delta_pose" and base_url != official:
+            if self.control_mode == "eef_delta_pose" and base_url not in official_llm_urls(provider):
                 raise ValueError("SO101 EEF LLM requires the provider's official API URL")
             # Inspect appends /messages; Anthropic URLs may be supplied at root.
             if provider == "anthropic" and not urlsplit(base_url).path.strip("/"):
@@ -235,6 +255,14 @@ class InspectAgentBackend:
                 client = getattr(self.agent, "_client", None)
                 if hasattr(client, "_cache_anchors"):
                     client._cache_anchors = False
+            keep_reasoning = settings.get("keep_reasoning", typed and provider in REASONING_PROVIDERS)
+            if not isinstance(keep_reasoning, bool):
+                raise ValueError("keep_reasoning must be true or false")
+            chat_client = getattr(self.agent, "_client", None)
+            if (keep_reasoning and not account and wire == "chat" and endpoint != "antigravity"
+                    and hasattr(chat_client, "_http")):
+                from .chat_reasoning import ReasoningChatClient
+                self.agent._client = ReasoningChatClient(chat_client)
             if endpoint == "antigravity":
                 # Same agent, prompts, tools and checks; only the model call goes through agy.
                 from .agy_client import AgyClient
