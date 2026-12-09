@@ -122,3 +122,28 @@ models:
     max_horizon: 150
     endpoint: inprocess://inspect-agent
     backend_options: {robot_type: so101, api_base_url: https://api.anthropic.com/v1}
+  # Qwen 4 (Alibaba Model Studio) and Kimi K3.1 Pro (Moonshot AI) use the official APIs with
+  # the Client's llm_api_keys.alibaba / llm_api_keys.moonshot keys (not relay keys). Both think
+  # on every call; their reasoning stays on each assistant turn (keep_reasoning). A China-region
+  # key needs the China endpoint: api_base_url https://dashscope.aliyuncs.com/compatible-mode/v1
+  # (Qwen) or https://api.moonshot.cn/v1 (Kimi).
+  - name: qwen4-max
+    model_type: llm
+    url: https://dashscope-intl.aliyuncs.com/compatible-mode/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 10
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101}
+  - name: kimi-k3.1-pro
+    model_type: llm
+    url: https://api.moonshot.ai/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 10
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101}
