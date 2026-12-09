@@ -268,14 +268,15 @@ models:
       llm_endpoint: antigravity
       # Hydrogen thinking levels are low, medium, high and xhigh.
       effort: medium
-  # Qwen 4 (Alibaba Model Studio) and Kimi K3.1 Pro (Moonshot AI) use the official APIs with
-  # the Client's llm_api_keys.alibaba / llm_api_keys.moonshot keys (not relay keys). Both think
-  # on every call; their reasoning stays on each assistant turn (keep_reasoning). A China-region
-  # key needs the China endpoint: api_base_url https://dashscope.aliyuncs.com/compatible-mode/v1
-  # (Qwen) or https://api.moonshot.cn/v1 (Kimi).
-  - name: qwen4-max
+  # Qwen4-35B-A3B (Alibaba's Qwen Cloud, open weights Qwen/Qwen4-35B-A3B) and Kimi K3.1 Pro
+  # (Moonshot AI) use the official APIs with the Client's llm_api_keys.alibaba /
+  # llm_api_keys.moonshot keys (not relay keys). Both think on every call; their reasoning stays
+  # on each assistant turn (keep_reasoning). Keys belong to one region: a Qwen Cloud key from
+  # another region needs api_base_url https://<region>.maas.qwencloudapi.com/compatible-mode/v1,
+  # a China-region Kimi key https://api.moonshot.cn/v1.
+  - name: qwen4-35b-a3b
     model_type: llm
-    url: https://dashscope-intl.aliyuncs.com/compatible-mode/v1
+    url: https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1
     revision: rig-v1
     action_space: joint_position
     action_dim: 14

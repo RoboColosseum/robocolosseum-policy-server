@@ -1,7 +1,7 @@
 """Keep a thinking model's reasoning on each assistant turn of a Chat Completions conversation.
 
 Kimi K3.1 Pro always thinks, and Moonshot refuses a request whose earlier assistant tool-call
-turns lost their ``reasoning_content``. Qwen4-Max (Alibaba Model Studio) thinks by default and
+turns lost their ``reasoning_content``. Qwen4 (Alibaba's Qwen Cloud) thinks by default and
 also expects its reasoning passed back as-is (``preserve_thinking``). Inspect's chat client keeps
 only ``content`` and ``tool_calls`` of each reply, so this wrapper records the reply's reasoning
 fields from the HTTP response and appends them to the message the agent stores in its history.

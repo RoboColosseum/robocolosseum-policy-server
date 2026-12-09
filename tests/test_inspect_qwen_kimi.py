@@ -1,4 +1,4 @@
-"""Qwen (Alibaba Model Studio) and Kimi (Moonshot AI) through the real Inspect agent, offline."""
+"""Qwen (Alibaba's Qwen Cloud) and Kimi (Moonshot AI) through the real Inspect agent, offline."""
 import json
 
 import numpy as np
@@ -12,7 +12,7 @@ from colosseum_policy_server.backends.base import LocalModel
 from colosseum_policy_server.backends.inspect_agent import InspectAgentBackend, official_llm_urls
 from test_inspect_agent import observation, options
 
-QWEN = ("qwen4-max", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "/compatible-mode/v1/chat/completions")
+QWEN = ("qwen4-35b-a3b", "https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1", "/compatible-mode/v1/chat/completions")
 KIMI = ("kimi-k3.1-pro", "https://api.moonshot.ai/v1", "/v1/chat/completions")
 
 
@@ -58,7 +58,7 @@ async def test_reasoning_stays_on_every_assistant_turn(tmp_path, name, url, path
     assert len(requests) >= 2
     first, later = requests[0], requests[-1]
     assert first["model"] == name and first["reasoning_effort"] == "low"
-    assert "temperature" not in first  # Kimi fixes it; Model Studio keeps its thinking default.
+    assert "temperature" not in first  # Kimi fixes it; Qwen keeps its thinking default.
     assert {h[:2] for h in hosts} == {(httpx.URL(url).host, path)}
     assert {h[2] for h in hosts} == {"Bearer client-key"}
     turns = assistant_turns(later)
@@ -90,11 +90,12 @@ async def test_grok_history_is_unchanged(tmp_path):
 
 
 @pytest.mark.parametrize("name,url,china", [
-    (QWEN[0], QWEN[1], "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+    (QWEN[0], QWEN[1], "https://cn-beijing.maas.qwencloudapi.com/compatible-mode/v1"),
+    (QWEN[0], QWEN[1], "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
     (KIMI[0], KIMI[1], "https://api.moonshot.cn/v1"),
 ])
-async def test_china_endpoint_with_api_base_url(tmp_path, name, url, china):
-    assert china in official_llm_urls({"qwen4-max": "alibaba", "kimi-k3.1-pro": "moonshot"}[name])
+async def test_regional_endpoint_with_api_base_url(tmp_path, name, url, china):
+    assert china in official_llm_urls({QWEN[0]: "alibaba", KIMI[0]: "moonshot"}[name])
     requests, hosts = [], []
     backend = InspectAgentBackend(options(tmp_path), agent_factory=scripted(requests, hosts))
     item = model(name, url)
@@ -107,10 +108,14 @@ async def test_china_endpoint_with_api_base_url(tmp_path, name, url, china):
     assert {h[0] for h in hosts} == {httpx.URL(china).host}
 
 
-@pytest.mark.parametrize("override", ["https://api.yhlxj.ai/v1", "https://api.moonshot.ai/v2"])
-async def test_other_base_url_overrides_are_refused(tmp_path, override):
+@pytest.mark.parametrize("name,url,override", [
+    (KIMI[0], KIMI[1], "https://api.yhlxj.ai/v1"), (KIMI[0], KIMI[1], "https://api.moonshot.ai/v2"),
+    (QWEN[0], QWEN[1], "https://maas.qwencloudapi.com.example.com/compatible-mode/v1"),
+    (QWEN[0], QWEN[1], KIMI[1]),
+])
+async def test_other_base_url_overrides_are_refused(tmp_path, name, url, override):
     backend = InspectAgentBackend(options(tmp_path), agent_factory=scripted([], []))
-    item = LocalModel.from_mapping(dict(name=KIMI[0], model_type="llm", url=KIMI[1], revision="rig-v1",
+    item = LocalModel.from_mapping(dict(name=name, model_type="llm", url=url, revision="rig-v1",
         endpoint="inprocess://inspect-agent", action_space="joint_position", action_dim=8,
         control_hz=15, max_horizon=2, backend_options={"api_base_url": override}))
     with pytest.raises(ValueError, match="official API URL"):

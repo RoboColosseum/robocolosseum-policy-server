@@ -30,16 +30,22 @@ OFFICIAL_LLM_URLS = {
     'x-ai': 'https://api.x.ai/v1',
     'anthropic': 'https://api.anthropic.com/v1',
     'google': 'https://generativelanguage.googleapis.com/v1beta/openai',
-    'alibaba': 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+    # Qwen Cloud (Alibaba Cloud International accounts), Singapore region.
+    'alibaba': 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1',
     'moonshot': 'https://api.moonshot.ai/v1',
 }
-# Other official endpoints of a provider, chosen with api_base_url. Model Studio and Moonshot keys
-# belong to one region (an international key fails on the China endpoint and the other way round).
+# Other official endpoints of a provider, accepted as a Router URL or chosen with api_base_url.
+# Qwen Cloud and Moonshot keys belong to one region: a key fails on another region's endpoint.
+QWEN_CLOUD_REGIONS = ('cn-beijing', 'cn-hongkong', 'ap-northeast-1', 'eu-central-1', 'us-east-1')
 REGIONAL_LLM_URLS = {
-    'alibaba': ('https://dashscope.aliyuncs.com/compatible-mode/v1',),
+    'alibaba': ('https://maas.qwencloudapi.com/compatible-mode/v1',  # Singapore, without a region ID
+                *(f'https://{region}.maas.qwencloudapi.com/compatible-mode/v1' for region in QWEN_CLOUD_REGIONS),
+                # Alibaba Cloud Model Studio, which served Qwen before Qwen Cloud.
+                'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+                'https://dashscope.aliyuncs.com/compatible-mode/v1'),
     'moonshot': ('https://api.moonshot.cn/v1',),
 }
-# Model name prefix -> (provider, API-key variable). Qwen is Alibaba Model Studio, Kimi is Moonshot AI.
+# Model name prefix -> (provider, API-key variable). Qwen is Alibaba's Qwen Cloud, Kimi is Moonshot AI.
 LLM_PROVIDERS = {"gpt-": ("openai", "OPENAI_API_KEY"),
                  "grok-": ("x-ai", "XAI_API_KEY"),
                  "claude-": ("anthropic", "ANTHROPIC_API_KEY"),
