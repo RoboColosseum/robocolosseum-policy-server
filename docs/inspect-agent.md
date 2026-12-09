@@ -163,6 +163,29 @@ Each call adds agy's own system prompt (about 7k cached input tokens) and a few
 seconds of CLI start-up. Set `llm_endpoint: official` to call Google's
 OpenAI-compatible API directly instead.
 
+### Self-hosted Qwen
+
+A model whose name starts with `qwen` is called at its `api_base_url`, our own
+OpenAI-compatible server (vLLM, reached over the tailnet), with no API key. Its
+`url` and `revision` only match the Router's registration and are never called.
+Serve it under the model name, e.g. `--served-model-name qwen4-35b-a3b`.
+
+```yaml
+  # Router policyId qwen4-35b-a3b-yam
+  - name: qwen4-35b-a3b
+    model_type: llm
+    url: https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1  # identity only
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: yam
+      api_base_url: http://colosseum-yam:<port>/v1
+```
+
 `effort: low` is the default. Do not disable thinking for Opus 5.5. `ready`
 means the configured API client initialized, not that cloud weights were
 loaded or that live API access has been verified. Account access and available
