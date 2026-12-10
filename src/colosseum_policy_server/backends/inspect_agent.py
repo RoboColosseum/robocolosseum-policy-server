@@ -54,6 +54,10 @@ LLM_PROVIDERS = {"gpt-": ("openai", "OPENAI_API_KEY"),
                  "kimi-": ("moonshot", "MOONSHOT_API_KEY")}
 # Thinking models whose reasoning must stay on each assistant turn (see chat_reasoning.py).
 REASONING_PROVIDERS = {'alibaba', 'moonshot'}
+# llm_endpoint openrouter: Qwen and Kimi through OpenRouter, with the Client's OpenRouter key.
+# OpenRouter model IDs carry the vendor: qwen4-35b-a3b is qwen/qwen4-35b-a3b there.
+OPENROUTER_URL = 'https://openrouter.ai/api/v1'
+OPENROUTER_VENDORS = {'alibaba': 'qwen/', 'moonshot': 'moonshotai/'}
 
 
 def official_llm_urls(provider):
@@ -201,13 +205,15 @@ class InspectAgentBackend:
         if auth_method not in {"api-key", "claude-code"}:
             raise ValueError("Unsupported LLM authentication method")
         endpoint = settings.get("llm_endpoint", "router")
-        if endpoint not in {"router", "official", "antigravity"}:
-            raise ValueError("llm_endpoint must be router, official or antigravity")
+        if endpoint not in {"router", "official", "antigravity", "openrouter"}:
+            raise ValueError("llm_endpoint must be router, official, antigravity or openrouter")
         account = auth_method == "claude-code"
         # antigravity: the official Antigravity CLI (agy) calls Gemini with the Client's
         # Gemini API key; see agy_client.py.
         if endpoint == "antigravity" and (not typed or provider != "google" or account):
             raise ValueError("llm_endpoint antigravity is only valid for gemini-* models with an API key")
+        if endpoint == "openrouter" and (not typed or provider not in OPENROUTER_VENDORS):
+            raise ValueError("llm_endpoint openrouter is only valid for qwen* and kimi-* models")
         if account:
             if not typed or provider != "anthropic" or request.get("api_key"):
                 raise ValueError("Claude Code login is only valid for Claude without an API key")
@@ -238,6 +244,8 @@ class InspectAgentBackend:
                 raise ValueError("api_base_url override must be the selected provider's official API URL")
             if self.control_mode == "eef_delta_pose" and base_url not in official_llm_urls(provider):
                 raise ValueError("SO101 EEF LLM requires the provider's official API URL")
+            if endpoint == "openrouter":  # the Router URL stays the model identity only
+                base_url, api_model = OPENROUTER_URL, OPENROUTER_VENDORS[provider] + api_model
             # Inspect appends /messages; Anthropic URLs may be supplied at root.
             if provider == "anthropic" and not urlsplit(base_url).path.strip("/"):
                 base_url += "/v1"
