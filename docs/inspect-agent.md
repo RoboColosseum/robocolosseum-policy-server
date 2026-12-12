@@ -167,7 +167,10 @@ OpenRouter's resellers never see the camera images. The trial's agent record
 reasoning as `reasoning_details`, which is kept on each assistant turn like
 `reasoning_content`. A Client uses its `alibaba` or `moonshot` key when it has
 one and its `openrouter` key otherwise, so give a Client only the OpenRouter key
-for a Policy Server set to OpenRouter.
+for a Policy Server set to OpenRouter. The Policy Server refuses a mismatched key
+before any call: an OpenRouter key (`sk-or-...`) on the direct path, or any other
+key with `llm_endpoint: openrouter`. `llm_endpoint: openrouter` cannot be combined
+with `api_base_url` or SO101 EEF.
 
 Gemini needs a Client with the `google` key provider (`GEMINI_API_KEY`). The
 Router registers it as policyId `gemini-4-hydrogen-yam` and sends the model name

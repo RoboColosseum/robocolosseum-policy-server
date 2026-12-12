@@ -216,6 +216,8 @@ class InspectAgentBackend:
             raise ValueError("llm_endpoint antigravity is only valid for gemini-* models with an API key")
         if endpoint == "openrouter" and (not typed or provider not in OPENROUTER_VENDORS):
             raise ValueError("llm_endpoint openrouter is only valid for qwen* and kimi-* models")
+        if endpoint == "openrouter" and (settings.get("api_base_url") or self.control_mode == "eef_delta_pose"):
+            raise ValueError("llm_endpoint openrouter cannot be combined with api_base_url or SO101 EEF")
         if account:
             if not typed or provider != "anthropic" or request.get("api_key"):
                 raise ValueError("Claude Code login is only valid for Claude without an API key")
@@ -235,6 +237,13 @@ class InspectAgentBackend:
             api_key = request.get("api_key")
             if not isinstance(api_key, str) or not api_key.strip():
                 raise ValueError("Client must supply its API key for this LLM")
+            # The Client picks its key without knowing this endpoint: refuse a mismatch before any call.
+            if provider in OPENROUTER_VENDORS and api_key.strip().startswith("sk-or-") != (endpoint == "openrouter"):
+                raise ValueError(
+                    f"llm_endpoint openrouter needs the Client's OpenRouter key: set llm_api_keys.openrouter "
+                    f"and leave out llm_api_keys.{provider}" if endpoint == "openrouter" else
+                    f"Client sent an OpenRouter key for a direct {provider} model: set llm_api_keys.{provider}, "
+                    f"or llm_endpoint: openrouter on the Policy Server")
             # Per-agent credential environment; never mutate process env or
             # fall back to another Client's / the host's provider credentials.
             # official / antigravity / api_base_url: the Router URL stays the model
