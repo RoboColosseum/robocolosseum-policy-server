@@ -172,6 +172,11 @@ before any call: an OpenRouter key (`sk-or-...`) on the direct path, or any othe
 key with `llm_endpoint: openrouter`. `llm_endpoint: openrouter` cannot be combined
 with `api_base_url` or SO101 EEF.
 
+DeepSeek (`deepseek-*` models) runs only through OpenRouter: it needs
+`llm_endpoint: openrouter` and the OpenRouter key. The backend sends
+`deepseek/<name>`, for example `deepseek/deepseek-v4.1-flash-1017`, with
+`provider.only` `deepseek`, DeepSeek's own servers.
+
 Gemini needs a Client with the `google` key provider (`GEMINI_API_KEY`). The
 Router registers it as policyId `gemini-4-hydrogen-yam` and sends the model name
 `gemini-4-hydrogen`, with `url: https://generativelanguage.googleapis.com/v1beta`,

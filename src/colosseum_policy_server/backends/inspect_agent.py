@@ -51,15 +51,17 @@ LLM_PROVIDERS = {"gpt-": ("openai", "OPENAI_API_KEY"),
                  "claude-": ("anthropic", "ANTHROPIC_API_KEY"),
                  "gemini-": ("google", "GEMINI_API_KEY"),
                  "qwen": ("alibaba", "DASHSCOPE_API_KEY"),
-                 "kimi-": ("moonshot", "MOONSHOT_API_KEY")}
+                 "kimi-": ("moonshot", "MOONSHOT_API_KEY"),
+                 # DeepSeek: only through OpenRouter (llm_endpoint: openrouter).
+                 "deepseek-": ("deepseek", "OPENROUTER_API_KEY")}
 # Thinking models whose reasoning must stay on each assistant turn (see chat_reasoning.py).
-REASONING_PROVIDERS = {'alibaba', 'moonshot'}
-# llm_endpoint openrouter: Qwen and Kimi through OpenRouter, with the Client's OpenRouter key.
+REASONING_PROVIDERS = {'alibaba', 'moonshot', 'deepseek'}
+# llm_endpoint openrouter: Qwen, Kimi and DeepSeek through OpenRouter, with the Client's OpenRouter key.
 # OpenRouter model IDs carry the vendor: qwen4-35b-a3b is qwen/qwen4-35b-a3b there.
 OPENROUTER_URL = 'https://openrouter.ai/api/v1'
-OPENROUTER_VENDORS = {'alibaba': 'qwen/', 'moonshot': 'moonshotai/'}
+OPENROUTER_VENDORS = {'alibaba': 'qwen/', 'moonshot': 'moonshotai/', 'deepseek': 'deepseek/'}
 # OpenRouter's name for the model maker's own servers: the only provider it may route to.
-OPENROUTER_ONLY = {'alibaba': 'alibaba', 'moonshot': 'moonshotai'}
+OPENROUTER_ONLY = {'alibaba': 'alibaba', 'moonshot': 'moonshotai', 'deepseek': 'deepseek'}
 
 
 def official_llm_urls(provider):
@@ -143,7 +145,7 @@ class InspectAgentBackend:
         if model.url.startswith("https://huggingface.co/"):
             identity = urlsplit("llm://" + str(model.backend_options.get("agent_model", "")))
         wires = {"openai": "responses", "x-ai": "chat", "anthropic": "messages", "google": "chat",
-                 "alibaba": "chat", "moonshot": "chat"}
+                 "alibaba": "chat", "moonshot": "chat", "deepseek": "chat"}
         if identity.scheme != "llm" or identity.netloc not in wires or model.endpoint != "inprocess://inspect-agent":
             raise ValueError("inspect_agent requires an llm://provider/model identity")
         if self.control_mode != "eef_delta_pose":
@@ -215,7 +217,9 @@ class InspectAgentBackend:
         if endpoint == "antigravity" and (not typed or provider != "google" or account):
             raise ValueError("llm_endpoint antigravity is only valid for gemini-* models with an API key")
         if endpoint == "openrouter" and (not typed or provider not in OPENROUTER_VENDORS):
-            raise ValueError("llm_endpoint openrouter is only valid for qwen* and kimi-* models")
+            raise ValueError("llm_endpoint openrouter is only valid for qwen*, kimi-* and deepseek-* models")
+        if typed and provider == "deepseek" and endpoint != "openrouter":
+            raise ValueError("deepseek-* models need llm_endpoint: openrouter")
         if endpoint == "openrouter" and (settings.get("api_base_url") or self.control_mode == "eef_delta_pose"):
             raise ValueError("llm_endpoint openrouter cannot be combined with api_base_url or SO101 EEF")
         if account:
@@ -248,7 +252,7 @@ class InspectAgentBackend:
             # fall back to another Client's / the host's provider credentials.
             # official / antigravity / api_base_url: the Router URL stays the model
             # identity only, so official keys are never sent to a relay URL in that descriptor.
-            official = OFFICIAL_LLM_URLS[provider]
+            official = OFFICIAL_LLM_URLS.get(provider)
             base_url = str(settings.get("api_base_url")
                            or (official if endpoint in {"official", "antigravity"} else model.url)).rstrip("/")
             if settings.get("api_base_url") and base_url not in official_llm_urls(provider):
