@@ -159,7 +159,11 @@ Set `llm_endpoint: openrouter` in a Qwen or Kimi model's `backend_options` to
 call OpenRouter (`https://openrouter.ai/api/v1`) instead of Qwen Cloud or
 Moonshot, with the Client's `openrouter` key. The Router descriptor stays the
 same (configure the URLs above); the backend sends OpenRouter's model ID,
-`qwen/qwen4-35b-a3b` or `moonshotai/kimi-k3.1-pro`. OpenRouter returns the
+`qwen/qwen4-35b-a3b` or `moonshotai/kimi-k3.1-pro`. Each request names the model
+maker as the only OpenRouter provider (`provider.only` `alibaba` or `moonshotai`,
+no fallback, `require_parameters`), so the same weights serve every turn and
+OpenRouter's resellers never see the camera images. The trial's agent record
+(`agent-logs/<id>.json`) gives the `api_base_url` it called. OpenRouter returns the
 reasoning as `reasoning_details`, which is kept on each assistant turn like
 `reasoning_content`. A Client uses its `alibaba` or `moonshot` key when it has
 one and its `openrouter` key otherwise, so give a Client only the OpenRouter key

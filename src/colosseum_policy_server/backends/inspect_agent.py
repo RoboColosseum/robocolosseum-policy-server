@@ -58,6 +58,8 @@ REASONING_PROVIDERS = {'alibaba', 'moonshot'}
 # OpenRouter model IDs carry the vendor: qwen4-35b-a3b is qwen/qwen4-35b-a3b there.
 OPENROUTER_URL = 'https://openrouter.ai/api/v1'
 OPENROUTER_VENDORS = {'alibaba': 'qwen/', 'moonshot': 'moonshotai/'}
+# OpenRouter's name for the model maker's own servers: the only provider it may route to.
+OPENROUTER_ONLY = {'alibaba': 'alibaba', 'moonshot': 'moonshotai'}
 
 
 def official_llm_urls(provider):
@@ -256,6 +258,10 @@ class InspectAgentBackend:
             if provider == "anthropic" and auth == "bearer":
                 from .llm_transport import BearerTransport
                 kwargs["transport"] = BearerTransport(api_key)
+            if endpoint == "openrouter":
+                from .llm_transport import OpenRouterTransport
+                kwargs["transport"] = OpenRouterTransport(OPENROUTER_ONLY[provider])
+        self.api_base_url = kwargs.get("base_url")
         try:
             wire = ("claude-code" if account
                     # AgyClient reads the chat wire's messages (text and image_url parts).
@@ -521,7 +527,7 @@ class InspectAgentBackend:
             record = SimpleNamespace(scene_id="trial", epoch=0, metadata={})
             agent.on_trial_end(record, str(self.log_dir), self.log_id)
             (self.log_dir / f"{self.log_id}.json").write_text(json.dumps({
-                "run_id": self.run_id, "model": self.model.public_spec(),
+                "run_id": self.run_id, "model": self.model.public_spec(), "api_base_url": self.api_base_url,
                 "robot_type": self.robot.name,
                 "stop_reason": self.stop_reason, "stop_step": self.stop_step,
                 "stop_detail": self.stop_detail,
