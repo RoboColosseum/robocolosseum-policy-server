@@ -2,10 +2,10 @@
 import asyncio
 import json
 
-import httpx
 import pytest
 
 pytest.importorskip("inspect_robots_agent")
+import httpx
 from inspect_robots_agent import LLMAgentPolicy
 
 from colosseum_policy_server.backends.inspect_agent import InspectAgentBackend
