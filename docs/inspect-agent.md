@@ -95,6 +95,7 @@ llm_api_keys:
   google: env:GEMINI_API_KEY
   alibaba: env:DASHSCOPE_API_KEY   # Qwen (Alibaba's Qwen Cloud)
   moonshot: env:MOONSHOT_API_KEY   # Kimi (Moonshot AI)
+  openrouter: env:OPENROUTER_API_KEY  # optional: Qwen and Kimi through OpenRouter
 ```
 
 Direct key strings are also accepted. `env:VARIABLE` keeps keys outside YAML.
@@ -151,6 +152,25 @@ backend keeps each reply's `reasoning_content` on the assistant turn it stores
 (`keep_reasoning`, default true for them; false turns it off) and reads the
 reply's token usage. `effort: low` is sent as `reasoning_effort: low`, which both
 accept. Kimi fixes `temperature`, so do not set one.
+
+### Qwen and Kimi through OpenRouter (optional)
+
+Set `llm_endpoint: openrouter` in a Qwen or Kimi model's `backend_options` to
+call OpenRouter (`https://openrouter.ai/api/v1`) instead of Qwen Cloud or
+Moonshot, with the Client's `openrouter` key. The Router descriptor stays the
+same (configure the URLs above); the backend sends OpenRouter's model ID,
+`qwen/qwen4-35b-a3b` or `moonshotai/kimi-k3.1-pro`. Each request names the model
+maker as the only OpenRouter provider (`provider.only` `alibaba` or `moonshotai`,
+no fallback, `require_parameters`), so the same weights serve every turn and
+OpenRouter's resellers never see the camera images. The trial's agent record
+(`agent-logs/<id>.json`) gives the `api_base_url` it called. OpenRouter returns the
+reasoning as `reasoning_details`, which is kept on each assistant turn like
+`reasoning_content`. A Client uses its `alibaba` or `moonshot` key when it has
+one and its `openrouter` key otherwise, so give a Client only the OpenRouter key
+for a Policy Server set to OpenRouter. The Policy Server refuses a mismatched key
+before any call: an OpenRouter key (`sk-or-...`) on the direct path, or any other
+key with `llm_endpoint: openrouter`. `llm_endpoint: openrouter` cannot be combined
+with `api_base_url` or SO101 EEF.
 
 Gemini needs a Client with the `google` key provider (`GEMINI_API_KEY`). The
 Router registers it as policyId `gemini-4-hydrogen-yam` and sends the model name

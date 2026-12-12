@@ -5,6 +5,7 @@ turns lost their ``reasoning_content``. Qwen4 (Alibaba's Qwen Cloud) thinks by d
 also expects its reasoning passed back as-is (``preserve_thinking``). Inspect's chat client keeps
 only ``content`` and ``tool_calls`` of each reply, so this wrapper records the reply's reasoning
 fields from the HTTP response and appends them to the message the agent stores in its history.
+Through OpenRouter the reasoning comes as ``reasoning_details``, which goes back unmodified.
 
 It also reads the reply's token usage (``prompt_tokens`` / ``completion_tokens`` and cached
 prompt tokens) into the agent's usage keys, which the chat client leaves empty.
@@ -16,14 +17,14 @@ from typing import Any
 
 from inspect_robots_agent._llm import AssistantMessage
 
-REASONING_FIELDS = ('reasoning_content',)
+REASONING_FIELDS = ('reasoning_content', 'reasoning_details')
 
 
 @dataclass(frozen=True)
 class ReasoningMessage(AssistantMessage):
     """An assistant turn that carries the provider's reasoning fields back into the history."""
 
-    reasoning: dict[str, str] = field(default_factory=dict)
+    reasoning: dict[str, Any] = field(default_factory=dict)
 
     def raw(self) -> dict[str, Any]:
         return {**super().raw(), **self.reasoning}
@@ -74,7 +75,7 @@ class ReasoningChatClient:
         except (KeyError, IndexError, TypeError):
             choice = {}
         reasoning = {name: choice[name] for name in REASONING_FIELDS
-                     if isinstance(choice.get(name), str) and choice[name]}
+                     if isinstance(choice.get(name), (str, list)) and choice[name]}
         return ReasoningMessage(content=message.content, tool_calls=message.tool_calls,
                                 usage=message.usage if message.usage is not None else _usage(reply),
                                 reasoning=reasoning)

@@ -54,6 +54,12 @@ LLM_PROVIDERS = {"gpt-": ("openai", "OPENAI_API_KEY"),
                  "kimi-": ("moonshot", "MOONSHOT_API_KEY")}
 # Thinking models whose reasoning must stay on each assistant turn (see chat_reasoning.py).
 REASONING_PROVIDERS = {'alibaba', 'moonshot'}
+# llm_endpoint openrouter: Qwen and Kimi through OpenRouter, with the Client's OpenRouter key.
+# OpenRouter model IDs carry the vendor: qwen4-35b-a3b is qwen/qwen4-35b-a3b there.
+OPENROUTER_URL = 'https://openrouter.ai/api/v1'
+OPENROUTER_VENDORS = {'alibaba': 'qwen/', 'moonshot': 'moonshotai/'}
+# OpenRouter's name for the model maker's own servers: the only provider it may route to.
+OPENROUTER_ONLY = {'alibaba': 'alibaba', 'moonshot': 'moonshotai'}
 
 
 def official_llm_urls(provider):
@@ -201,13 +207,17 @@ class InspectAgentBackend:
         if auth_method not in {"api-key", "claude-code"}:
             raise ValueError("Unsupported LLM authentication method")
         endpoint = settings.get("llm_endpoint", "router")
-        if endpoint not in {"router", "official", "antigravity"}:
-            raise ValueError("llm_endpoint must be router, official or antigravity")
+        if endpoint not in {"router", "official", "antigravity", "openrouter"}:
+            raise ValueError("llm_endpoint must be router, official, antigravity or openrouter")
         account = auth_method == "claude-code"
         # antigravity: the official Antigravity CLI (agy) calls Gemini with the Client's
         # Gemini API key; see agy_client.py.
         if endpoint == "antigravity" and (not typed or provider != "google" or account):
             raise ValueError("llm_endpoint antigravity is only valid for gemini-* models with an API key")
+        if endpoint == "openrouter" and (not typed or provider not in OPENROUTER_VENDORS):
+            raise ValueError("llm_endpoint openrouter is only valid for qwen* and kimi-* models")
+        if endpoint == "openrouter" and (settings.get("api_base_url") or self.control_mode == "eef_delta_pose"):
+            raise ValueError("llm_endpoint openrouter cannot be combined with api_base_url or SO101 EEF")
         if account:
             if not typed or provider != "anthropic" or request.get("api_key"):
                 raise ValueError("Claude Code login is only valid for Claude without an API key")
@@ -227,6 +237,13 @@ class InspectAgentBackend:
             api_key = request.get("api_key")
             if not isinstance(api_key, str) or not api_key.strip():
                 raise ValueError("Client must supply its API key for this LLM")
+            # The Client picks its key without knowing this endpoint: refuse a mismatch before any call.
+            if provider in OPENROUTER_VENDORS and api_key.strip().startswith("sk-or-") != (endpoint == "openrouter"):
+                raise ValueError(
+                    f"llm_endpoint openrouter needs the Client's OpenRouter key: set llm_api_keys.openrouter "
+                    f"and leave out llm_api_keys.{provider}" if endpoint == "openrouter" else
+                    f"Client sent an OpenRouter key for a direct {provider} model: set llm_api_keys.{provider}, "
+                    f"or llm_endpoint: openrouter on the Policy Server")
             # Per-agent credential environment; never mutate process env or
             # fall back to another Client's / the host's provider credentials.
             # official / antigravity / api_base_url: the Router URL stays the model
@@ -238,6 +255,8 @@ class InspectAgentBackend:
                 raise ValueError("api_base_url override must be the selected provider's official API URL")
             if self.control_mode == "eef_delta_pose" and base_url not in official_llm_urls(provider):
                 raise ValueError("SO101 EEF LLM requires the provider's official API URL")
+            if endpoint == "openrouter":  # the Router URL stays the model identity only
+                base_url, api_model = OPENROUTER_URL, OPENROUTER_VENDORS[provider] + api_model
             # Inspect appends /messages; Anthropic URLs may be supplied at root.
             if provider == "anthropic" and not urlsplit(base_url).path.strip("/"):
                 base_url += "/v1"
@@ -248,6 +267,10 @@ class InspectAgentBackend:
             if provider == "anthropic" and auth == "bearer":
                 from .llm_transport import BearerTransport
                 kwargs["transport"] = BearerTransport(api_key)
+            if endpoint == "openrouter":
+                from .llm_transport import OpenRouterTransport
+                kwargs["transport"] = OpenRouterTransport(OPENROUTER_ONLY[provider])
+        self.api_base_url = kwargs.get("base_url")
         try:
             wire = ("claude-code" if account
                     # AgyClient reads the chat wire's messages (text and image_url parts).
@@ -513,7 +536,7 @@ class InspectAgentBackend:
             record = SimpleNamespace(scene_id="trial", epoch=0, metadata={})
             agent.on_trial_end(record, str(self.log_dir), self.log_id)
             (self.log_dir / f"{self.log_id}.json").write_text(json.dumps({
-                "run_id": self.run_id, "model": self.model.public_spec(),
+                "run_id": self.run_id, "model": self.model.public_spec(), "api_base_url": self.api_base_url,
                 "robot_type": self.robot.name,
                 "stop_reason": self.stop_reason, "stop_step": self.stop_step,
                 "stop_detail": self.stop_detail,
