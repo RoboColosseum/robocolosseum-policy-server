@@ -95,7 +95,8 @@ class InspectAgentBackend:
         providers = {"gpt-": ("openai", "OPENAI_API_KEY"),
                      "grok-": ("x-ai", "XAI_API_KEY"),
                      "claude-": ("anthropic", "ANTHROPIC_API_KEY"),
-                     "gemini-": ("google", "GEMINI_API_KEY")}
+                     "gemini-": ("google", "GEMINI_API_KEY"),
+                     "qwen": ("self-hosted", None)}
         if typed:
             provider, key_env, model_prefix = next(
                 ((value[0], value[1], prefix) for prefix, value in providers.items()
@@ -111,7 +112,8 @@ class InspectAgentBackend:
             identity = urlsplit(f"llm://{provider}/{model.name}")
         if model.url.startswith("https://huggingface.co/"):
             identity = urlsplit("llm://" + str(model.backend_options.get("agent_model", "")))
-        wires = {"openai": "responses", "x-ai": "chat", "anthropic": "messages", "google": "chat"}
+        wires = {"openai": "responses", "x-ai": "chat", "anthropic": "messages", "google": "chat",
+                 "self-hosted": "chat"}
         if identity.scheme != "llm" or identity.netloc not in wires or model.endpoint != "inprocess://inspect-agent":
             raise ValueError("inspect_agent requires an llm://provider/model identity")
         if self.control_mode != "eef_delta_pose":
@@ -197,6 +199,9 @@ class InspectAgentBackend:
                 claude_command=settings.get("claude_command"),
                 claude_timeout_s=settings.get("claude_timeout_s", 120),
             )
+        elif typed and provider == "self-hosted":
+            # Our own OpenAI-compatible server (vLLM over the tailnet): no key sent at all.
+            kwargs.update(env={}, base_url=settings["api_base_url"])
         elif typed:
             api_key = request.get("api_key")
             if not isinstance(api_key, str) or not api_key.strip():
@@ -228,7 +233,7 @@ class InspectAgentBackend:
                     else "chat" if endpoint == "antigravity"
                     else settings.get("api_format", wires[identity.netloc]))
             self.agent = factory(model=api_model if typed else f"{identity.netloc}/{identity.path.lstrip('/')}",
-                                 wire=wire, wire_capture=False, **kwargs)
+                                 wire=wire, wire_capture=bool(settings.get("wire_capture", False)), **kwargs)
             if typed and not account and urlsplit(kwargs["base_url"]).hostname != "api.openai.com":
                 # Pinned Inspect enables explicit GPT cache breakpoints by model
                 # name alone. Relays may reject them; keep stateless full history.
@@ -245,6 +250,8 @@ class InspectAgentBackend:
                     capture=getattr(self.agent, "_capture", None))
                 if hasattr(http_client, "close"):
                     http_client.close()
+            if getattr(self.agent, "_capture", None) is not None:
+                self.agent.on_trial_start("trial", 0, str(self.log_dir), self.log_id)
         except Exception:
             if "transport" in kwargs:
                 kwargs["transport"].close()
