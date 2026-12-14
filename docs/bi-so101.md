@@ -1,12 +1,15 @@
 # Bimanual SO-ARM101 (`bi_so101`)
 
-A bimanual SO-ARM101 station runs four models on the Open track:
+A bimanual SO-ARM101 station runs seven models on the Open track:
 
 | Model | Kind | Runs on |
 |---|---|---|
 | `claude-fable-5-2` (Claude Fable 5.2) | LLM agent (Inspect Robots) | the RoboColosseum relay `api.yhlxj.ai` |
-| `gpt-6-2-astra` (GPT-6.2 Astra) | LLM agent (Inspect Robots) | the RoboColosseum relay `api.yhlxj.ai` |
+| `gpt-6-3-astra` (GPT-6.3 Astra) | LLM agent (Inspect Robots) | the RoboColosseum relay `api.yhlxj.ai` |
 | `gemini-4-neon` (Gemini 4 Neon) | LLM agent (Inspect Robots) | Google, through the Antigravity CLI (`agy`) |
+| `qwen4-35b-a3b` (Qwen4-35B-A3B) | LLM agent (Inspect Robots) | Alibaba's Qwen Cloud (or OpenRouter) |
+| `kimi-k3.1-pro` (Kimi K3.1 Pro) | LLM agent (Inspect Robots) | Moonshot AI (or OpenRouter) |
+| `deepseek-v4.1-flash-1017` (DeepSeek V4.1 Flash) | LLM agent (Inspect Robots) | OpenRouter, pinned to DeepSeek's own servers |
 | `dream-1` (Dream-1) | VLA | Dream Labs' API, with Dream's IK on this computer |
 
 None of them needs a GPU or downloaded weights. The Router picks the model for
@@ -56,8 +59,11 @@ agy --version
 ## Credentials
 
 - **LLM keys** come from the Client with each trial, never from this computer:
-  the relay keys for Claude and GPT, and a Gemini API key (`llm_api_keys.google`)
-  for Gemini. See [Inspect agent](inspect-agent.md).
+  the relay keys for Claude and GPT, a Gemini API key (`llm_api_keys.google`)
+  for Gemini, a Qwen Cloud key (`llm_api_keys.alibaba`) for Qwen, a Moonshot key
+  (`llm_api_keys.moonshot`) for Kimi, and an OpenRouter key
+  (`llm_api_keys.openrouter`) for DeepSeek. A missing key only means the Router
+  never assigns that model. See [Inspect agent](inspect-agent.md).
 - **Dream-1's key** is read by the dream client on this computer, from the
   `DREAM_API_KEY` environment variable or from `~/.dreamlabs/credentials`:
 

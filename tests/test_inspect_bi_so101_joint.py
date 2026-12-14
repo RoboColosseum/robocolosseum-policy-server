@@ -152,7 +152,12 @@ def test_example_descriptors_match_router_registrations():
                    for item in config.models.values()}
     assert descriptors == {
         'claude-fable-5-2': ('llm', 'https://api.yhlxj.ai', 'rig-v1', 'joint_position', 12, 30, 150, 'bi_so101'),
-        'gpt-6-2-astra': ('llm', 'https://api.yhlxj.ai/v1', 'rig-v1', 'joint_position', 12, 30, 150, 'bi_so101'),
+        'gpt-6-3-astra': ('llm', 'https://api.yhlxj.ai/v1', 'rig-v1', 'joint_position', 12, 30, 150, 'bi_so101'),
+        'qwen4-35b-a3b': ('llm', 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1', 'rig-v1',
+                          'joint_position', 12, 30, 150, 'bi_so101'),
+        'kimi-k3.1-pro': ('llm', 'https://api.moonshot.ai/v1', 'rig-v1', 'joint_position', 12, 30, 150, 'bi_so101'),
+        'deepseek-v4.1-flash-1017': ('llm', 'https://openrouter.ai/api/v1', 'rig-v1', 'joint_position', 12, 30, 150,
+                                     'bi_so101'),
         'gemini-4-neon': ('llm', 'https://generativelanguage.googleapis.com/v1beta', '0', 'joint_position', 12,
                           30, 180, 'bi_so101'),
         'dream-1': ('vla', 'https://huggingface.co/dreamlabs/dream-1', '0' * 40, 'joint_position', 12, 30, 48,
@@ -172,9 +177,12 @@ async def test_example_routes_every_llm(tmp_path, fake_agy):
     config = RuntimeConfig.from_yaml(CONFIG)
     backend = AutoBackend({'llm': options(tmp_path)})
     llms = [item for item in config.models.values() if item.model_type == 'llm']
-    assert {item.name for item in llms} == {'claude-fable-5-2', 'gpt-6-2-astra', 'gemini-4-neon'}
+    assert {item.name for item in llms} == {'claude-fable-5-2', 'gpt-6-3-astra', 'gemini-4-neon', 'qwen4-35b-a3b',
+                                            'kimi-k3.1-pro', 'deepseek-v4.1-flash-1017'}
     for item in llms:
-        await backend.start_session(item, {'run_id': 'config', 'api_key': 'test', 'robot_type': 'bi_so101'})
+        # DeepSeek goes through OpenRouter, which takes only an OpenRouter key.
+        key = 'sk-or-test' if item.backend_options.get('llm_endpoint') == 'openrouter' else 'test'
+        await backend.start_session(item, {'run_id': 'config', 'api_key': key, 'robot_type': 'bi_so101'})
         assert isinstance(backend.active, InspectAgentBackend)
         assert backend.active.robot.action_dim == 12
         assert backend.active.gripper_indices == [5, 11]
