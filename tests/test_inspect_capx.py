@@ -14,7 +14,7 @@ import numpy as np
 import pytest
 
 pytest.importorskip('inspect_robots')
-from inspect_robots.types import Action, ActionChunk
+from inspect_robots.types import Action, ActionChunk, Termination
 
 from colosseum_policy_server import colosseum_pb2 as pb
 from colosseum_policy_server.backends.base import LocalModel
@@ -106,9 +106,9 @@ class Kinematics:
                                orientation_error_deg=0.0)
 
 
-def chunk(*rows, control_hz=30, **meta):
-    return ActionChunk(actions=tuple(Action(np.asarray(row, dtype=np.float64), meta=meta)
-                                     for row in rows), control_hz=control_hz)
+def chunk(*rows, control_hz=30, stop=None):
+    return ActionChunk(actions=tuple(Action(np.asarray(row, dtype=np.float64)) for row in rows),
+                       control_hz=control_hz, terminal=None if stop is None else Termination(stop))
 
 
 def tensor(data):
@@ -272,7 +272,7 @@ def test_yam_plans_from_commanded_grippers_and_holds_them_on_finish(tmp_path):
     # The jaws stopped on an object at 0.75, but the command was 0.7.
     joints = np.r_[np.full(6, 0.02), np.zeros(6)]
     packed = np.r_[joints[:6], 0.7, joints[6:], 1]
-    policy.chunks.append(chunk(np.ones(14), stop_reason='FINISH', request_stop=True))
+    policy.chunks.append(chunk(np.ones(14), stop='done'))
     held = backend._infer(yam_observation(step=3, joints=joints, grippers=(0.75, 1.0)))
 
     state = policy.observations[1].state
@@ -509,8 +509,7 @@ def test_so101_capx_keeps_its_six_value_contract(tmp_path):
     np.testing.assert_allclose(policy.observations[0].state['joint_pos'], [0, 0, 0, 0, 0, 40])
     assert 'No depth is available on this rig.' in policy.info.docs
 
-    policy.chunks.append(chunk([0.5, 0, 0, 0, 0, 43], control_hz=10, request_stop=True,
-                               stop_reason='GIVE_UP'))
+    policy.chunks.append(chunk([0.5, 0, 0, 0, 0, 43], control_hz=10, stop='give_up'))
     np.testing.assert_allclose(backend._infer(so101_observation(step=1)), [[0, 0, 0, 0, 0, 43]])
     assert backend.stop_reason == 'give_up'
 

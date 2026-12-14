@@ -17,9 +17,10 @@ uv sync --locked --extra agent --extra droid
 cp configs/local-runtime-agent.yaml.example configs/local-runtime.yaml
 ```
 
-The optional extra pins Inspect core and Agent to the same Git commit,
-`22a4da62776575723c0d6285315fc32cdc0cddf5`, which includes the SO101 EEF
-agent semantics and Claude Code login. Both `uv` and `pip install -e '.[agent]'`
+The optional extra needs Python 3.11 or newer; on 3.10 it installs nothing. It
+pins Inspect core and Agent (Inspect Robots 1.0) to the same Git commit,
+`be4fab290fd5ec44be3930246bce6d8359a18cf0`, which includes the SO101 EEF
+agent semantics. Both `uv` and `pip install -e '.[agent]'`
 use the pinned source. Existing installations without this extra do not import
 Inspect or install its HTTP dependencies.
 
