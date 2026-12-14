@@ -2,6 +2,7 @@
 from .vla import VLABackend
 from .inspect_agent import InspectAgentBackend
 from .inspect_capx import InspectCapxBackend, is_capx
+from .harness import HarnessBackend, is_harness
 
 
 class AutoBackend:
@@ -11,7 +12,7 @@ class AutoBackend:
     async def start_session(self, model, request):
         if self.active is not None:
             raise RuntimeError('Previous model session has not closed')
-        shared = {key: value for key, value in self.options.items() if key not in {'llm', 'vla', 'capx', 'dreamlabs'}}
+        shared = {key: value for key, value in self.options.items() if key not in {'llm', 'vla', 'capx', 'dreamlabs', 'harness'}}
         if model.backend_options.get('backend') == 'dreamlabs':
             from .dreamlabs import DreamLabsBackend
             from ..model_adapters.robots import session_robot
@@ -19,6 +20,12 @@ class AutoBackend:
             if model.model_type != 'vla' or robot not in {'yam', 'bi_so101'}:
                 raise ValueError('Dream Labs requires a bimanual YAM or bimanual SO101 VLA session')
             self.active = DreamLabsBackend({**shared, **self.options.get('dreamlabs', {}), 'robot_type': robot})
+            await self.active.start_session(model, request)
+        elif is_harness(model):
+            # The rig options of the shared llm mapping apply; its effort is the tool-calling
+            # agent's, and a harness takes its own from the harness mapping (default medium).
+            llm = {key: value for key, value in self.options.get('llm', {}).items() if key != 'effort'}
+            self.active = HarnessBackend({**shared, **llm, **self.options.get('harness', {})})
             await self.active.start_session(model, request)
         elif is_capx(model):
             self.active = InspectCapxBackend(

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "colosseum-harnesses"
+version = "0.0.1"
+description = "Training-free robot agent harnesses from harness-bench, run as Policy Server workers on the bimanual YAM."
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "pyyaml",
+    # The adapters are Inspect Robots policies, written and checked against these versions
+    # (harness-bench pins the same).
+    "inspect-robots==1.0.0",
+    "inspect-robots-agent==0.30.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["colosseum_harnesses"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
