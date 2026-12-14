@@ -186,7 +186,7 @@ models:
   # LLMs and VLAs share the Router's 14-D joint_position contract
   # (Client: use_local_action_contract: false).
   # llm_endpoint: official sends Client keys to the official OpenAI, xAI,
-  # Anthropic or Google API instead of the Router URL. Claude Code login ignores it.
+  # Anthropic or Google API instead of the Router URL.
   - name: grok-4.7
     model_type: llm
     url: https://api.yhlxj.ai/v1

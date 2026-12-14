@@ -36,9 +36,8 @@ IK on the Policy Server. The YAM CaP-X entries use `joint_position` with
 
 The `capx` extra pins Inspect Robots core, the Agent plugin and the CaP-X
 plugin (with its Placo kinematics) to one Git commit of
-`supernoooo/inspect-robots` (branch `yam-capx`, which adds the multi-arm
-profile YAM needs on top of `so101-capx`). Install it instead of the `agent`
-extra:
+`supernoooo/inspect-robots` (branch `colosseum-1.0`, which includes the
+multi-arm profile YAM needs). It needs Python 3.11 or newer:
 
 ```bash
 uv sync --locked --extra capx --extra droid   # SO-101
@@ -48,9 +47,8 @@ uv sync --locked --extra capx                 # YAM
 uv fetches Inspect Robots from GitHub at the pinned commit; there is no
 separate `pip install`.
 
-The tool-calling LLM agents keep working with this extra in joint mode
-(`llm_control_mode: joint_pos`). SO-101 EEF agent mode needs the `agent`
-extra.
+The tool-calling LLM agents also work with this extra, SO-101 EEF agent mode
+included: both extras use the same commit.
 
 Two more pieces are needed:
 

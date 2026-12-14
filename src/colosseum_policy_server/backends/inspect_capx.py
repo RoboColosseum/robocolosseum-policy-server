@@ -39,7 +39,7 @@ from uuid import uuid4
 import numpy as np
 
 from .base import LocalModel
-from .inspect_agent import OFFICIAL_LLM_URLS
+from .inspect_agent import OFFICIAL_LLM_URLS, stop_request
 from ..local_runtime import _die_with_parent, _libc, _signal_group
 from ..model_adapters.bounds import check_bounds
 from ..model_adapters.observation import _rgb, _state
@@ -57,7 +57,6 @@ CAPX_OPTIONS = ("effort", "temperature", "max_llm_calls", "max_code_failures", "
                 "gripper_speed_frac", "image_horizon", "prior_learnings", "transcript_echo",
                 "sam3_url", "graspnet_url", "request_timeout_s")
 ORIENTATION_NOTE_DEG = 10.0
-STOP_REASONS = {"FINISH": "done", "GIVE_UP": "give_up"}
 # Loading sam3.pt from the local cache takes well under a minute; the first
 # start may also download it (3.45 GB).
 SAM3_START_TIMEOUT_S = 600.0
@@ -582,12 +581,10 @@ class InspectCapxBackend:
         else:
             obs, position, grip = self._so101_observation(observation, images, joints, gripper)
         chunk = self.policy.act(obs)
-        stop = next((a.meta for a in chunk.actions if a.meta.get("request_stop")), None)
-        if stop is not None or chunk.meta.get("request_stop"):
-            meta = stop or chunk.meta
-            self.stop_reason = STOP_REASONS.get(str(meta.get("stop_reason", "GIVE_UP")).upper(), "give_up")
+        stop = stop_request(chunk)
+        if stop is not None:
+            self.stop_reason, self.stop_detail = stop
             self.stop_step = observation.control_step
-            self.stop_detail = str(meta.get("stop_detail", ""))
             # Hold the measured joints with the last commanded grippers: an
             # obstructed closed gripper reads open-ish and must not reopen.
             self.hold_target = self.robot.pack(joints, grip).astype(np.float32)
