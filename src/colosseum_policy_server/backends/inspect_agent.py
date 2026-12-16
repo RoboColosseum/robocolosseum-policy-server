@@ -62,6 +62,9 @@ OPENROUTER_URL = 'https://openrouter.ai/api/v1'
 OPENROUTER_VENDORS = {'alibaba': 'qwen/', 'moonshot': 'moonshotai/', 'deepseek': 'deepseek/'}
 # OpenRouter's name for the model maker's own servers: the only provider it may route to.
 OPENROUTER_ONLY = {'alibaba': 'alibaba', 'moonshot': 'moonshotai', 'deepseek': 'deepseek'}
+# llm_endpoint astar: GPT through the A*STAR AI Control Plane gateway (Responses API, x-api-key header),
+# with an AICP key as the Client's openai key. Gateway model IDs carry a prefix: global.openai.gpt-6.3-astra.
+ASTAR_URL = 'https://gateway.aihub.a-star.edu.sg/aws'
 
 
 def official_llm_urls(provider):
@@ -209,8 +212,8 @@ class InspectAgentBackend:
         if auth_method not in {"api-key", "claude-code"}:
             raise ValueError("Unsupported LLM authentication method")
         endpoint = settings.get("llm_endpoint", "router")
-        if endpoint not in {"router", "official", "antigravity", "openrouter"}:
-            raise ValueError("llm_endpoint must be router, official, antigravity or openrouter")
+        if endpoint not in {"router", "official", "antigravity", "openrouter", "astar"}:
+            raise ValueError("llm_endpoint must be router, official, antigravity, openrouter or astar")
         account = auth_method == "claude-code"
         # antigravity: the official Antigravity CLI (agy) calls Gemini with the Client's
         # Gemini API key; see agy_client.py.
@@ -220,8 +223,10 @@ class InspectAgentBackend:
             raise ValueError("llm_endpoint openrouter is only valid for qwen*, kimi-* and deepseek-* models")
         if typed and provider == "deepseek" and endpoint != "openrouter":
             raise ValueError("deepseek-* models need llm_endpoint: openrouter")
-        if endpoint == "openrouter" and (settings.get("api_base_url") or self.control_mode == "eef_delta_pose"):
-            raise ValueError("llm_endpoint openrouter cannot be combined with api_base_url or SO101 EEF")
+        if endpoint == "astar" and (not typed or provider != "openai"):
+            raise ValueError("llm_endpoint astar is only valid for gpt-* models")
+        if endpoint in {"openrouter", "astar"} and (settings.get("api_base_url") or self.control_mode == "eef_delta_pose"):
+            raise ValueError(f"llm_endpoint {endpoint} cannot be combined with api_base_url or SO101 EEF")
         if account:
             if not typed or provider != "anthropic" or request.get("api_key"):
                 raise ValueError("Claude Code login is only valid for Claude without an API key")
@@ -261,6 +266,8 @@ class InspectAgentBackend:
                 raise ValueError("SO101 EEF LLM requires the provider's official API URL")
             if endpoint == "openrouter":  # the Router URL stays the model identity only
                 base_url, api_model = OPENROUTER_URL, OPENROUTER_VENDORS[provider] + api_model
+            if endpoint == "astar":  # likewise; api_model is the gateway's spelling, e.g. gpt-6.3-astra
+                base_url, api_model = ASTAR_URL, "global.openai." + api_model
             # Inspect appends /messages; Anthropic URLs may be supplied at root.
             if provider == "anthropic" and not urlsplit(base_url).path.strip("/"):
                 base_url += "/v1"
@@ -274,6 +281,9 @@ class InspectAgentBackend:
             if endpoint == "openrouter":
                 from .llm_transport import OpenRouterTransport
                 kwargs["transport"] = OpenRouterTransport(OPENROUTER_ONLY[provider])
+            if endpoint == "astar":
+                from .llm_transport import ApiKeyTransport
+                kwargs["transport"] = ApiKeyTransport(api_key)
         self.api_base_url = kwargs.get("base_url")
         try:
             wire = ("claude-code" if account
