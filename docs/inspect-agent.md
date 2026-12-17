@@ -93,6 +93,9 @@ llm_api_keys:
   xai: env:XAI_API_KEY
   anthropic: env:ANTHROPIC_API_KEY
   google: env:GEMINI_API_KEY
+  alibaba: env:DASHSCOPE_API_KEY   # Qwen (Alibaba's Qwen Cloud)
+  moonshot: env:MOONSHOT_API_KEY   # Kimi (Moonshot AI)
+  openrouter: env:OPENROUTER_API_KEY  # optional: Qwen and Kimi through OpenRouter
 ```
 
 Direct key strings are also accepted. `env:VARIABLE` keeps keys outside YAML.
@@ -124,6 +127,55 @@ SSH tunnel or a TLS proxy for a remote Robot Client.
 | `grok-4.7` | `https://api.x.ai/v1` | Chat Completions |
 | `claude-opus-5-5` | `https://api.anthropic.com/v1` | Messages |
 | `gemini-4-hydrogen` | Antigravity CLI (`agy`), or `https://generativelanguage.googleapis.com/v1beta/openai` | `agy -p`, or Chat Completions |
+| `qwen4-35b-a3b` | `https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1` (other regions: `https://<region>.maas.qwencloudapi.com/compatible-mode/v1`) | Chat Completions |
+| `kimi-k3.1-pro` | `https://api.moonshot.ai/v1` (China: `https://api.moonshot.cn/v1`) | Chat Completions |
+
+### Qwen4-35B-A3B and Kimi K3.1 Pro
+
+`qwen*` models use the Client's `alibaba` key and `kimi-*` models its `moonshot`
+key (Moonshot AI). Qwen runs on Alibaba's Qwen Cloud (qwencloud.com, an Alibaba
+Cloud International account); `qwen4-35b-a3b` is the API name of the open-weights
+`Qwen/Qwen4-35B-A3B`. The Router registers Qwen with Qwen Cloud's Singapore URL
+and Kimi with its international URL (table above), `revision: rig-v1` and
+`max_horizon: 150`; configure exactly those. Keys belong to one region: a key
+from another region fails on these URLs, so set `api_base_url` in that model's
+`backend_options` to the same region's URL (Qwen Cloud
+`https://<region>.maas.qwencloudapi.com/compatible-mode/v1`, Kimi China
+`https://api.moonshot.cn/v1`). The Router URL stays the model identity. Any
+other `api_base_url` is refused. Alibaba Cloud Model Studio URLs
+(`dashscope-intl.aliyuncs.com`, `dashscope.aliyuncs.com`) are still accepted.
+
+Both models think on every call. Kimi K3.1 Pro always thinks and refuses a
+request whose earlier tool-call turns lost their `reasoning_content`; Qwen4
+reads earlier reasoning when it is passed back. For these two providers the
+backend keeps each reply's `reasoning_content` on the assistant turn it stores
+(`keep_reasoning`, default true for them; false turns it off) and reads the
+reply's token usage. `effort: low` is sent as `reasoning_effort: low`, which both
+accept. Kimi fixes `temperature`, so do not set one.
+
+### Qwen and Kimi through OpenRouter (optional)
+
+Set `llm_endpoint: openrouter` in a Qwen or Kimi model's `backend_options` to
+call OpenRouter (`https://openrouter.ai/api/v1`) instead of Qwen Cloud or
+Moonshot, with the Client's `openrouter` key. The Router descriptor stays the
+same (configure the URLs above); the backend sends OpenRouter's model ID,
+`qwen/qwen4-35b-a3b` or `moonshotai/kimi-k3.1-pro`. Each request names the model
+maker as the only OpenRouter provider (`provider.only` `alibaba` or `moonshotai`,
+no fallback, `require_parameters`), so the same weights serve every turn and
+OpenRouter's resellers never see the camera images. The trial's agent record
+(`agent-logs/<id>.json`) gives the `api_base_url` it called. OpenRouter returns the
+reasoning as `reasoning_details`, which is kept on each assistant turn like
+`reasoning_content`. A Client uses its `alibaba` or `moonshot` key when it has
+one and its `openrouter` key otherwise, so give a Client only the OpenRouter key
+for a Policy Server set to OpenRouter. The Policy Server refuses a mismatched key
+before any call: an OpenRouter key (`sk-or-...`) on the direct path, or any other
+key with `llm_endpoint: openrouter`. `llm_endpoint: openrouter` cannot be combined
+with `api_base_url` or SO101 EEF.
+
+DeepSeek (`deepseek-*` models) runs only through OpenRouter: it needs
+`llm_endpoint: openrouter` and the OpenRouter key. The backend sends
+`deepseek/<name>`, for example `deepseek/deepseek-v4.1-flash-1017`, with
+`provider.only` `deepseek`, DeepSeek's own servers.
 
 Gemini needs a Client with the `google` key provider (`GEMINI_API_KEY`). The
 Router registers it as policyId `gemini-4-hydrogen-yam` and sends the model name

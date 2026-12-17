@@ -1,8 +1,8 @@
 """Stateful Inspect Robots LLM policy behind Colosseum's Local Protocol.
 
 Robot drivers stay on the Client: it executes Franka commands, bimanual YAM
-joint/EE commands, or SO101 joint/EEF commands. Optional Inspect dependencies
-load on session startup.
+joint/EE commands, SO101 joint/EEF commands, or bimanual SO101 joint commands.
+Optional Inspect dependencies load on session startup.
 """
 from __future__ import annotations
 
@@ -30,9 +30,50 @@ OFFICIAL_LLM_URLS = {
     'x-ai': 'https://api.x.ai/v1',
     'anthropic': 'https://api.anthropic.com/v1',
     'google': 'https://generativelanguage.googleapis.com/v1beta/openai',
+    # Qwen Cloud (Alibaba Cloud International accounts), Singapore region.
+    'alibaba': 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1',
+    'moonshot': 'https://api.moonshot.ai/v1',
 }
+# Other official endpoints of a provider, accepted as a Router URL or chosen with api_base_url.
+# Qwen Cloud and Moonshot keys belong to one region: a key fails on another region's endpoint.
+QWEN_CLOUD_REGIONS = ('cn-beijing', 'cn-hongkong', 'ap-northeast-1', 'eu-central-1', 'us-east-1')
+REGIONAL_LLM_URLS = {
+    'alibaba': ('https://maas.qwencloudapi.com/compatible-mode/v1',  # Singapore, without a region ID
+                *(f'https://{region}.maas.qwencloudapi.com/compatible-mode/v1' for region in QWEN_CLOUD_REGIONS),
+                # Alibaba Cloud Model Studio, which served Qwen before Qwen Cloud.
+                'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
+                'https://dashscope.aliyuncs.com/compatible-mode/v1'),
+    'moonshot': ('https://api.moonshot.cn/v1',),
+}
+# Model name prefix -> (provider, API-key variable). Qwen is Alibaba's Qwen Cloud, Kimi is Moonshot AI.
+LLM_PROVIDERS = {"gpt-": ("openai", "OPENAI_API_KEY"),
+                 "grok-": ("x-ai", "XAI_API_KEY"),
+                 "claude-": ("anthropic", "ANTHROPIC_API_KEY"),
+                 "gemini-": ("google", "GEMINI_API_KEY"),
+                 "qwen": ("alibaba", "DASHSCOPE_API_KEY"),
+                 "kimi-": ("moonshot", "MOONSHOT_API_KEY"),
+                 # DeepSeek: only through OpenRouter (llm_endpoint: openrouter).
+                 "deepseek-": ("deepseek", "OPENROUTER_API_KEY")}
+# Thinking models whose reasoning must stay on each assistant turn (see chat_reasoning.py).
+REASONING_PROVIDERS = {'alibaba', 'moonshot', 'deepseek'}
+# llm_endpoint openrouter: Qwen, Kimi and DeepSeek through OpenRouter, with the Client's OpenRouter key.
+# OpenRouter model IDs carry the vendor: qwen4-35b-a3b is qwen/qwen4-35b-a3b there.
+OPENROUTER_URL = 'https://openrouter.ai/api/v1'
+OPENROUTER_VENDORS = {'alibaba': 'qwen/', 'moonshot': 'moonshotai/', 'deepseek': 'deepseek/'}
+# OpenRouter's name for the model maker's own servers: the only provider it may route to.
+OPENROUTER_ONLY = {'alibaba': 'alibaba', 'moonshot': 'moonshotai', 'deepseek': 'deepseek'}
+
+
+def official_llm_urls(provider):
+    """Every official API base URL of a provider; the first is the default."""
+    return (OFFICIAL_LLM_URLS[provider], *REGIONAL_LLM_URLS.get(provider, ()))
 YAM_EEF_LABELS = tuple(f'{side}_{axis}' for side in ('left', 'right')
                        for axis in ('x', 'y', 'z', 'yaw', 'pitch', 'roll', 'gripper'))
+# Robots whose grippers are continuous 0..gripper_high and whose per-step limit
+# covers the grippers as well as the joints (SO101 grippers move 0..100).
+SO101_ROBOTS = {'so101', 'bi_so101'}
+# Robots that need one overhead and two wrist cameras.
+THREE_CAMERA_ROBOTS = {'yam', 'bi_so101'}
 
 
 def create_backend(options: Mapping[str, Any]) -> "InspectAgentBackend":
@@ -87,10 +128,7 @@ class InspectAgentBackend:
             raise ValueError(f"unsupported LLM control_mode {self.control_mode!r}")
         identity = urlsplit(model.url)
         typed = model.model_type == "llm"
-        providers = {"gpt-": ("openai", "OPENAI_API_KEY"),
-                     "grok-": ("x-ai", "XAI_API_KEY"),
-                     "claude-": ("anthropic", "ANTHROPIC_API_KEY"),
-                     "gemini-": ("google", "GEMINI_API_KEY")}
+        providers = LLM_PROVIDERS
         if typed:
             provider, key_env, model_prefix = next(
                 ((value[0], value[1], prefix) for prefix, value in providers.items()
@@ -106,7 +144,8 @@ class InspectAgentBackend:
             identity = urlsplit(f"llm://{provider}/{model.name}")
         if model.url.startswith("https://huggingface.co/"):
             identity = urlsplit("llm://" + str(model.backend_options.get("agent_model", "")))
-        wires = {"openai": "responses", "x-ai": "chat", "anthropic": "messages", "google": "chat"}
+        wires = {"openai": "responses", "x-ai": "chat", "anthropic": "messages", "google": "chat",
+                 "alibaba": "chat", "moonshot": "chat", "deepseek": "chat"}
         if identity.scheme != "llm" or identity.netloc not in wires or model.endpoint != "inprocess://inspect-agent":
             raise ValueError("inspect_agent requires an llm://provider/model identity")
         if self.control_mode != "eef_delta_pose":
@@ -118,12 +157,14 @@ class InspectAgentBackend:
             self.open_value = settings.get("gripper_open_value")
             if type(self.open_value) is not int or self.open_value not in {0, 1}:
                 raise ValueError("declare gripper_open_value as 0 or 1 for the Client driver")
-            if self.robot.name in {'yam', 'so101'} and self.open_value != 1:
+            if self.robot.name in {'yam', *SO101_ROBOTS} and self.open_value != 1:
                 raise ValueError(f'{self.robot.name} requires gripper_open_value: 1')
-        default_sensors = ['head_image', 'left_image', 'right_image'] if self.robot.name == 'yam' else ['head_image', 'left_image']
+        three = self.robot.name in THREE_CAMERA_ROBOTS
+        default_sensors = ['head_image', 'left_image', 'right_image'] if three else ['head_image', 'left_image']
         self.sensors = tuple(settings.get("sensors", default_sensors))
-        if self.robot.name == 'yam' and set(self.sensors) != set(default_sensors):
-            raise ValueError('YAM requires head_image, left_image and right_image')
+        if three and set(self.sensors) != set(default_sensors):
+            name = 'YAM' if self.robot.name == 'yam' else 'Bimanual SO101'
+            raise ValueError(f'{name} requires head_image, left_image and right_image')
         if self.control_mode != "eef_delta_pose":
             self.joint_low = self.robot.pack(self.low, np.zeros(self.gripper_count))
             self.joint_high = self.robot.pack(
@@ -168,13 +209,19 @@ class InspectAgentBackend:
         if auth_method not in {"api-key", "claude-code"}:
             raise ValueError("Unsupported LLM authentication method")
         endpoint = settings.get("llm_endpoint", "router")
-        if endpoint not in {"router", "official", "antigravity"}:
-            raise ValueError("llm_endpoint must be router, official or antigravity")
+        if endpoint not in {"router", "official", "antigravity", "openrouter"}:
+            raise ValueError("llm_endpoint must be router, official, antigravity or openrouter")
         account = auth_method == "claude-code"
         # antigravity: the official Antigravity CLI (agy) calls Gemini with the Client's
         # Gemini API key; see agy_client.py.
         if endpoint == "antigravity" and (not typed or provider != "google" or account):
             raise ValueError("llm_endpoint antigravity is only valid for gemini-* models with an API key")
+        if endpoint == "openrouter" and (not typed or provider not in OPENROUTER_VENDORS):
+            raise ValueError("llm_endpoint openrouter is only valid for qwen*, kimi-* and deepseek-* models")
+        if typed and provider == "deepseek" and endpoint != "openrouter":
+            raise ValueError("deepseek-* models need llm_endpoint: openrouter")
+        if endpoint == "openrouter" and (settings.get("api_base_url") or self.control_mode == "eef_delta_pose"):
+            raise ValueError("llm_endpoint openrouter cannot be combined with api_base_url or SO101 EEF")
         if account:
             if not typed or provider != "anthropic" or request.get("api_key"):
                 raise ValueError("Claude Code login is only valid for Claude without an API key")
@@ -194,17 +241,26 @@ class InspectAgentBackend:
             api_key = request.get("api_key")
             if not isinstance(api_key, str) or not api_key.strip():
                 raise ValueError("Client must supply its API key for this LLM")
+            # The Client picks its key without knowing this endpoint: refuse a mismatch before any call.
+            if provider in OPENROUTER_VENDORS and api_key.strip().startswith("sk-or-") != (endpoint == "openrouter"):
+                raise ValueError(
+                    f"llm_endpoint openrouter needs the Client's OpenRouter key: set llm_api_keys.openrouter "
+                    f"and leave out llm_api_keys.{provider}" if endpoint == "openrouter" else
+                    f"Client sent an OpenRouter key for a direct {provider} model: set llm_api_keys.{provider}, "
+                    f"or llm_endpoint: openrouter on the Policy Server")
             # Per-agent credential environment; never mutate process env or
             # fall back to another Client's / the host's provider credentials.
             # official / antigravity / api_base_url: the Router URL stays the model
             # identity only, so official keys are never sent to a relay URL in that descriptor.
-            official = OFFICIAL_LLM_URLS[provider]
+            official = OFFICIAL_LLM_URLS.get(provider)
             base_url = str(settings.get("api_base_url")
                            or (official if endpoint in {"official", "antigravity"} else model.url)).rstrip("/")
-            if settings.get("api_base_url") and base_url != official:
+            if settings.get("api_base_url") and base_url not in official_llm_urls(provider):
                 raise ValueError("api_base_url override must be the selected provider's official API URL")
-            if self.control_mode == "eef_delta_pose" and base_url != official:
+            if self.control_mode == "eef_delta_pose" and base_url not in official_llm_urls(provider):
                 raise ValueError("SO101 EEF LLM requires the provider's official API URL")
+            if endpoint == "openrouter":  # the Router URL stays the model identity only
+                base_url, api_model = OPENROUTER_URL, OPENROUTER_VENDORS[provider] + api_model
             # Inspect appends /messages; Anthropic URLs may be supplied at root.
             if provider == "anthropic" and not urlsplit(base_url).path.strip("/"):
                 base_url += "/v1"
@@ -215,6 +271,10 @@ class InspectAgentBackend:
             if provider == "anthropic" and auth == "bearer":
                 from .llm_transport import BearerTransport
                 kwargs["transport"] = BearerTransport(api_key)
+            if endpoint == "openrouter":
+                from .llm_transport import OpenRouterTransport
+                kwargs["transport"] = OpenRouterTransport(OPENROUTER_ONLY[provider])
+        self.api_base_url = kwargs.get("base_url")
         try:
             wire = ("claude-code" if account
                     # AgyClient reads the chat wire's messages (text and image_url parts).
@@ -228,6 +288,14 @@ class InspectAgentBackend:
                 client = getattr(self.agent, "_client", None)
                 if hasattr(client, "_cache_anchors"):
                     client._cache_anchors = False
+            keep_reasoning = settings.get("keep_reasoning", typed and provider in REASONING_PROVIDERS)
+            if not isinstance(keep_reasoning, bool):
+                raise ValueError("keep_reasoning must be true or false")
+            chat_client = getattr(self.agent, "_client", None)
+            if (keep_reasoning and not account and wire == "chat" and endpoint != "antigravity"
+                    and hasattr(chat_client, "_http")):
+                from .chat_reasoning import ReasoningChatClient
+                self.agent._client = ReasoningChatClient(chat_client)
             if endpoint == "antigravity":
                 # Same agent, prompts, tools and checks; only the model call goes through agy.
                 from .agy_client import AgyClient
@@ -307,7 +375,7 @@ class InspectAgentBackend:
                         *((StateField('eef_state', (14,), 'm+rad+normalized'),) if self.eef_mode else ())))),
                 docs=self.docs + f"\nAction order: {', '.join(YAM_EEF_LABELS if self.eef_mode else self.robot.labels)}. "
                     + (f"Gripper: 0 closed, {self.robot.gripper_high:g} open. " if self.robot.name == 'so101'
-                       else "Grippers: 0 closed, 1 open. ")
+                       else f"Grippers: 0 closed, {self.robot.gripper_high:g} open. ")
                     + "Motion may be truncated to max_horizon; use the next measured state to replan."
                     + (" Each arm's EE x/y/z is metres in its own base frame; yaw/pitch/roll "
                        "are radians relative to reset orientation. Verify eef_state after moving."
@@ -356,7 +424,7 @@ class InspectAgentBackend:
         else:
             previous = np.vstack((position, actions[:-1]))
             step_indices = (self.robot.joint_indices + self.robot.gripper_indices
-                            if self.robot.name == 'so101' else self.robot.joint_indices)
+                            if self.robot.name in SO101_ROBOTS else self.robot.joint_indices)
             step_limits = self.action_max_step[list(step_indices)]
             delta = actions[:, step_indices] - previous[:, step_indices]
             exceeded = np.abs(delta) > step_limits + 1e-7
@@ -367,7 +435,7 @@ class InspectAgentBackend:
                 f'target={actions[row, step_indices[j]]:.6f}, '
                 f'delta={delta[row, j]:.6f}, limit={step_limits[j]:.6f}'
                 for row, j in zip(*np.nonzero(exceeded)))
-            kind = 'action' if self.robot.name == 'so101' else 'joint'
+            kind = 'action' if self.robot.name in SO101_ROBOTS else 'joint'
             error = f"agent actions exceed per-step {kind} limits: " + details
             logging.getLogger(__name__).error('%s', error)
             raise ValueError(error)
@@ -485,7 +553,7 @@ class InspectAgentBackend:
             record = SimpleNamespace(scene_id="trial", epoch=0, metadata={})
             agent.on_trial_end(record, str(self.log_dir), self.log_id)
             (self.log_dir / f"{self.log_id}.json").write_text(json.dumps({
-                "run_id": self.run_id, "model": self.model.public_spec(),
+                "run_id": self.run_id, "model": self.model.public_spec(), "api_base_url": self.api_base_url,
                 "robot_type": self.robot.name,
                 "stop_reason": self.stop_reason, "stop_step": self.stop_step,
                 "stop_detail": self.stop_detail,

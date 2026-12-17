@@ -56,6 +56,10 @@ with [this configuration](configs/local-runtime-yam-local.yaml.example).
 For the SO-ARM101 generalist checkpoints, follow the [SO101 setup guide](docs/so101.md)
 and use [the SO101 runtime example](configs/local-runtime-so101.yaml.example).
 
+For a bimanual SO-ARM101 (`bi_so101`) with Claude Fable 5.2, GPT-6.2 Astra, Gemini 4 Neon
+and Dream-1, follow the [bimanual SO-ARM101 guide](docs/bi-so101.md) and use
+[its runtime example](configs/local-runtime-bi-so101.yaml.example).
+
 ### SO-ARM101 VLAs served from a remote GPU
 
 The runtime accepts only loopback model endpoints. When the SO101 models run on
@@ -131,6 +135,7 @@ The Client counts executed steps, so the hold uses none of the trial's steps. Co
 `deadline_ms: 60000` separately. Each trial is one model session, opened when the trial starts and closed when it ends.
 Camera frames are center-cropped to 16:9 for the model. The example selects Dream through `auto`;
 the direct `dreamlabs` backend entry point remains available. See [Dream YAM setup and recovery](docs/dreamlabs-yam.md).
+On a bimanual SO-ARM101, Dream-1 also needs Dream's IK library; see [the bimanual SO-ARM101 guide](docs/bi-so101.md).
 
 ### Use a cloud LLM through Inspect Robots
 

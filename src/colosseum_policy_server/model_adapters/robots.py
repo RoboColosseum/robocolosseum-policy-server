@@ -19,6 +19,9 @@ def session_robot(model, request, options):
     return robot
 
 
+SO101_LABELS = ('shoulder_pan', 'shoulder_lift', 'elbow_flex', 'wrist_flex', 'wrist_roll', 'gripper')
+
+
 @dataclass(frozen=True)
 class JointRobotContract:
     name: str
@@ -44,8 +47,9 @@ class JointRobotContract:
             return tuple(label for side in ('left', 'right')
                          for label in (*[f'{side}_joint{i+1}' for i in range(6)], f'{side}_gripper'))
         if self.name == 'so101':
-            return ('shoulder_pan', 'shoulder_lift', 'elbow_flex',
-                    'wrist_flex', 'wrist_roll', 'gripper')
+            return SO101_LABELS
+        if self.name == 'bi_so101':
+            return tuple(f'{side}_{label}' for side in ('left', 'right') for label in SO101_LABELS)
         return tuple(f'joint{i+1}' for i in range(self.joint_count)) + ('gripper',)
 
     def pack(self, joints, grippers):
@@ -59,6 +63,8 @@ class JointRobotContract:
             raise ValueError(f'{self.name} LLM requires {self.action_dim}-D joint_position')
         if self.name == 'yam' and model.control_hz != 30:
             raise ValueError('YAM requires control_hz: 30')
+        if self.name == 'bi_so101' and model.control_hz != 30:
+            raise ValueError('Bimanual SO-ARM101 requires control_hz: 30')
 
 
 def llm_robot_contract(robot):
@@ -68,6 +74,12 @@ def llm_robot_contract(robot):
         return JointRobotContract('yam', 12, gripper_indices=(6, 13), binary_gripper=False)
     if robot == 'so101':
         return JointRobotContract('so101', 5, gripper_indices=(5,),
+                                  binary_gripper=False, gripper_high=100.0,
+                                  gripper_max_step=5.0, state_unit='degrees+gripper_0_100')
+    if robot == 'bi_so101':
+        # Two SO-ARM101 arms, left then right, each as the SO101 contract:
+        # five LeRobot calibrated joints in degrees, then its gripper 0 closed .. 100 open.
+        return JointRobotContract('bi_so101', 10, gripper_indices=(5, 11),
                                   binary_gripper=False, gripper_high=100.0,
                                   gripper_max_step=5.0, state_unit='degrees+gripper_0_100')
     if robot != 'franka':
