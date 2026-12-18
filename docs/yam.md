@@ -297,6 +297,21 @@ only the packer's `video_modality_keys` in memory; checkpoint files, image names
 state/action order and normalization are unchanged. The training-time camera
 order is not established by this option; treat it as an A/B variant.
 
+## Optimist YAM
+
+`CMU-AIRe/Optimist` at `6670ff0ff292b6f6ed653d32a97a7099605aa971` (gated, LTX-2.x
+Community License) predicts from the last 1.5 s of camera frames and arm states, so
+`adapter: optimist_yam` asks the Client for `history` and adds it to `/act`:
+
+- `history.state`: the previous 45 states, (45, 14), oldest first, in the order of `state`;
+- `history.images`: for each of `top_cam`, `left_cam`, `right_cam`, 16 JPEG byte
+  arrays keyed by how many control steps ago the frame was taken.
+
+The first request of a trial has no `history`. The model service converts joints to
+grasp poses and back, and answers with absolute 14-D joint targets like the others.
+Use `configs/local-runtime-yam-optimist.yaml.example`, and set `start_poses` for this
+model in the Client config: joint zero is an IK singularity.
+
 ## G05 YAM
 
 `RoboColosseum/G05-MolmoAct2-YAM` at

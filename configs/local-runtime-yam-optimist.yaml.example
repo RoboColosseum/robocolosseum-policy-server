@@ -1,0 +1,20 @@
+host: 127.0.0.1
+port: 8000
+backend:
+  name: vla
+  options:
+    # Requests carry 1.5 s of history: allow for a slow upload.
+    http_timeout_seconds: 60
+models:
+  - name: optimist-yam
+    model_type: vla
+    url: https://huggingface.co/CMU-AIRe/Optimist
+    revision: 6670ff0ff292b6f6ed653d32a97a7099605aa971
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 45
+    endpoint: http://127.0.0.1:9261
+    backend_options:
+      robot_type: yam
+      adapter: optimist_yam

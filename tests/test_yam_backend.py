@@ -1,14 +1,17 @@
 from dataclasses import replace
+import json
 import threading
 
 import numpy as np
 import pytest
 
 from colosseum_policy_server import colosseum_pb2 as pb
+from colosseum_policy_server.backends.auto import AutoBackend
 from colosseum_policy_server.backends.base import LocalModel
 from colosseum_policy_server.backends.vla import VLABackend
 from colosseum_policy_server.model_adapters.yam_vla import YAMVLAAdapter
 from colosseum_policy_server.model_service import HTTPServer, http_handler
+from colosseum_policy_server.numpy_wire import _json_decode
 from colosseum_policy_server.tensors import tensor_from_numpy
 
 
@@ -106,6 +109,40 @@ async def test_http_roundtrip_and_vla_routing(tmp_path, adapter, horizon):
         server.shutdown()
         thread.join()
         server.server_close()
+
+
+@pytest.mark.asyncio
+async def test_optimist_asks_for_history_and_forwards_it(tmp_path, monkeypatch):
+    from colosseum_policy_server.local_runtime import LocalPolicyRuntime, RuntimeConfig
+    from test_local_runtime import Socket, decode_control, encode_control
+    item = replace(model(), backend_options={'adapter': 'optimist_yam', 'robot_type': 'yam'})
+    runtime = LocalPolicyRuntime(RuntimeConfig('127.0.0.1', 0, 'auto', {}, tmp_path, 1, {item.name: item}),
+                                 backend=AutoBackend({}))
+    ws = Socket([encode_control({'type': 'prepare', 'run_id': 'run', 'robot_type': 'yam', 'model': item.public_spec()}),
+                 pb.RelayFrame(type=pb.SESSION_CLOSE, session_id='run').SerializeToString()])
+    await runtime.handle(ws)
+    assert json.loads(decode_control(ws.sent[0])['message'])['observation_extras'] == ['history']
+
+    sent = []
+    monkeypatch.setattr(YAMVLAAdapter, '_request', lambda self, model, payload: sent.append(payload))
+    obs = observation()
+    await YAMVLAAdapter({}).infer(item, obs)
+    joints = np.arange(45 * 12, dtype=np.float32).reshape(45, 12)
+    grippers = np.linspace(0, 1, 90, dtype=np.float32).reshape(45, 2)
+    obs.state['history_joint_position'].CopyFrom(tensor_from_numpy(joints))
+    obs.state['history_gripper_position'].CopyFrom(tensor_from_numpy(grippers))
+    for lag in (45, 3):
+        for name in ('head_image', 'left_image', 'right_image'):
+            obs.sensors.add(sensor_id=f'{name}_history_{lag}', encoding=pb.JPEG, data=f'{name}{lag}'.encode())
+    await YAMVLAAdapter({}).infer(item, obs)
+    assert 'history' not in sent[0]
+    state = _json_decode(sent[1]['history']['state'])
+    np.testing.assert_array_equal(state[:, [*range(6), *range(7, 13)]], joints)
+    np.testing.assert_array_equal(state[:, [6, 13]], grippers)
+    assert {field: {lag: _json_decode(jpeg).tobytes() for lag, jpeg in frames.items()}
+            for field, frames in sent[1]['history']['images'].items()} == {
+        field: {lag: f'{name}{lag}'.encode() for lag in ('45', '3')}
+        for field, name in (('top_cam', 'head_image'), ('left_cam', 'left_image'), ('right_cam', 'right_image'))}
 
 
 @pytest.mark.asyncio
