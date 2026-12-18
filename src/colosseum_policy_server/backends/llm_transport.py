@@ -1,4 +1,4 @@
-"""Per-session Bearer authentication for Anthropic-compatible gateways, and OpenRouter routing."""
+"""Per-session Bearer or x-api-key authentication for gateways, and OpenRouter routing."""
 import json
 
 import httpx
@@ -17,6 +17,15 @@ class BearerTransport(httpx.BaseTransport):
     def close(self):
         self._api_key = ''
         self._inner.close()
+
+
+class ApiKeyTransport(BearerTransport):
+    """x-api-key instead of Bearer, for gateways that refuse Bearer (A*STAR AICP)."""
+
+    def handle_request(self, request):
+        request.headers.pop('Authorization', None)
+        request.headers['x-api-key'] = self._api_key
+        return self._inner.handle_request(request)
 
 
 class OpenRouterTransport(httpx.BaseTransport):
