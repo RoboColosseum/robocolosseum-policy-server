@@ -307,7 +307,7 @@ Community License) predicts from the last 1.5 s of camera frames and arm states,
 - `history.images`: for each of `top_cam`, `left_cam`, `right_cam`, 16 JPEG byte
   arrays keyed by how many control steps ago the frame was taken.
 
-The first request of a trial has no `history`. The model service converts joints to
+The current frames are JPEG byte arrays too. The first request of a trial has no `history`. The model service converts joints to
 grasp poses and back, and answers with absolute 14-D joint targets like the others.
 Use `configs/local-runtime-yam-optimist.yaml.example`, and set `start_poses` for this
 model in the Client config: joint zero is an IK singularity.

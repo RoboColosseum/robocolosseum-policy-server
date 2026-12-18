@@ -10,10 +10,15 @@ import numpy as np
 from .observation import _rgb, _state
 from .bounds import check_bounds
 from .franka_vla import _finite_matrix, _positive_float
+from .. import colosseum_pb2 as pb
 from ..numpy_wire import _json_array, _json_decode
 from ..tensors import tensor_to_numpy
 
 CAMERAS = (('top_cam', 'head_image'), ('left_cam', 'left_image'), ('right_cam', 'right_image'))
+
+
+def _jpeg(image):
+    return _json_array(np.frombuffer(image.data, np.uint8))
 
 
 class YAMVLAAdapter:
@@ -48,7 +53,7 @@ class YAMVLAAdapter:
         grippers = _state(observation, 'gripper_position', (2,))
         check_bounds(grippers, 0, 1, ('left_gripper', 'right_gripper'),
                      'YAM grippers must be in [0, 1]')
-        payload = {target: _json_array(_rgb(images.get(source), source)) for target, source in CAMERAS}
+        payload = {target: self._image(model, images.get(source), source) for target, source in CAMERAS}
         payload.update(state=_json_array(np.r_[joints[:6], grippers[:1], joints[6:], grippers[1:]]),
                        instruction=observation.instruction,
                        num_steps=model.backend_options.get('num_steps', 10))
@@ -57,12 +62,18 @@ class YAMVLAAdapter:
         return await asyncio.to_thread(self._request, model, payload)
 
     @staticmethod
+    def _image(model, image, source):
+        if image is not None and image.encoding == pb.JPEG and model.backend_options['adapter'] == 'optimist_yam':
+            return _jpeg(image)  # decoded by the model service
+        return _json_array(_rgb(image, source))
+
+    @staticmethod
     def _history(observation, images):
         """Past states, (steps, 14) oldest first, and the Client's JPEG bytes by control steps ago."""
         joints, grippers = (tensor_to_numpy(observation.state[f'history_{name}_position'])
                             for name in ('joint', 'gripper'))
         return {'state': _json_array(np.c_[joints[:, :6], grippers[:, :1], joints[:, 6:], grippers[:, 1:]]),
-                'images': {target: {name.rpartition('_')[2]: _json_array(np.frombuffer(image.data, np.uint8))
+                'images': {target: {name.rpartition('_')[2]: _jpeg(image)
                                     for name, image in images.items() if name.startswith(f'{source}_history_')}
                            for target, source in CAMERAS}}
 

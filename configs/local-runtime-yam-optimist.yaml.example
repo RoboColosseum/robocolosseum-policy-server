@@ -3,8 +3,8 @@ port: 8000
 backend:
   name: vla
   options:
-    # Requests carry 1.5 s of history: allow for a slow upload.
-    http_timeout_seconds: 60
+    # Requests carry 1.5 s of history, and the service may draw up to 21 samples.
+    http_timeout_seconds: 120
 models:
   - name: optimist-yam
     model_type: vla

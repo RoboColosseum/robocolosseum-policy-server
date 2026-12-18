@@ -134,8 +134,10 @@ async def test_optimist_asks_for_history_and_forwards_it(tmp_path, monkeypatch):
     for lag in (45, 3):
         for name in ('head_image', 'left_image', 'right_image'):
             obs.sensors.add(sensor_id=f'{name}_history_{lag}', encoding=pb.JPEG, data=f'{name}{lag}'.encode())
+    obs.sensors[0].encoding, obs.sensors[0].data = pb.JPEG, b'head now'
     await YAMVLAAdapter({}).infer(item, obs)
-    assert 'history' not in sent[0]
+    assert bytes(_json_decode(sent[1]['top_cam'])) == b'head now'  # forwarded as JPEG
+    assert _json_decode(sent[0]['top_cam']).ndim == 3 and 'history' not in sent[0]
     state = _json_decode(sent[1]['history']['state'])
     np.testing.assert_array_equal(state[:, [*range(6), *range(7, 13)]], joints)
     np.testing.assert_array_equal(state[:, [6, 13]], grippers)
