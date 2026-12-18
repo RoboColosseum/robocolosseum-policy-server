@@ -15,7 +15,7 @@ models:
     control_hz: 30
     # Must match the Router registration. The service predicts 90 rows and may return fewer.
     max_horizon: 90
-    endpoint: http://127.0.0.1:9261
+    endpoint: http://127.0.0.1:9161
     backend_options:
       robot_type: yam
       adapter: optimist_yam
