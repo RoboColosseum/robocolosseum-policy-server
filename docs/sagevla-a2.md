@@ -10,13 +10,36 @@ Colosseum's loopback HTTP `/act` service.
 | Checkpoint | Robot | Adapter | `stats.json` Key | Action Space & Dim | Rate / Horizon | Gripper Range | Cameras Used |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `InternRobotics/SageVLA-A2-base` (`de8f3625c0e65c2b8a9601bf6b0e59df76b60f7a`) | `yam` | `sagevla_a2_yam` | `dual_arm_6dof` | `joint_position`, 14-D | 30 Hz, 30 steps | `[0, 1]` (`0`=closed, `1`=open) | `head_image`, `left_image`, `right_image` |
-| `InternRobotics/SageVLA-A2-base` (`de8f3625c0e65c2b8a9601bf6b0e59df76b60f7a`) | `franka` | `sagevla_a2_franka_eef` | `franka_droid_eef` | `cartesian_position`, 7-D (`[x,y,z,roll,pitch,yaw,gripper]`) | 15 Hz, 15 steps | `[0, 1]` (`0`=open, `1`=closed) | `head_image`, `left_image`, optional `right_image` |
+| `InternRobotics/SageVLA-A2-base` (`de8f3625c0e65c2b8a9601bf6b0e59df76b60f7a`) | `franka` | `sagevla_a2_franka_eef` | `franka_droid_eef` | `cartesian_position`, 7-D (`[x,y,z,roll,pitch,yaw,gripper]`, extrinsic `xyz` Euler) | 15 Hz, 15 steps | `[0, 1]` (`0`=open, `1`=closed) | `head_image`, `left_image`, optional `right_image` |
 | `hxma/SageVLA-A2-RoboColosseum` (`fcbb5f21f048d07b17adfa74c7205dced01c7e2c`) | `yam` | `sagevla_a2_yam` | `bi_yam_follower` | `joint_position`, 14-D | 30 Hz, 30 steps | `[0, 1]` (`0`=closed, `1`=open) | `head_image`, `left_image`, `right_image` |
 | `hxma/SageVLA-A2-RoboColosseum` (`fcbb5f21f048d07b17adfa74c7205dced01c7e2c`) | `franka` | `sagevla_a2_franka` | `robocolosseum_droid` | `joint_position`, 8-D | 15 Hz, 15 steps | `[0, 1]` (`0`=open, `1`=closed) | `head_image`, `left_image`, optional `right_image` |
 | `hxma/SageVLA-A2-RoboColosseum` (`fcbb5f21f048d07b17adfa74c7205dced01c7e2c`) | `so101` | `sagevla_a2_so101` | `so_follower` | `joint_position`, 6-D (`joint_frame: current`, deg) | 30 Hz, 50 steps | `[0, 100]` (`0`=closed, `100`=open) | `head_image`, `left_image` |
 
 - **Expected GPU memory:** ~10.5 GiB PyTorch allocated in `bfloat16` (~12–14 GB
   total VRAM including CUDA context; recommend station GPU ≥ 16 GB VRAM).
+- **Inference latency & YAM arena suitability:** With `flash_attention_2` and
+  `FlowSampler` CUDA graph capture, the fine-tuned checkpoint
+  (`hxma/SageVLA-A2-RoboColosseum`, `--sagevla-reasoning-mode none`) runs at
+  **~0.22–0.29 s per chunk** (A800 `bfloat16`), suitable for real-time arena
+  evaluation across YAM, Franka, and SO-101. For zero-shot evaluation, the
+  pretrained checkpoint (`InternRobotics/SageVLA-A2-base`) relies on
+  autoregressive `Memory / Scene / Subtask` text reasoning
+  (`--sagevla-reasoning-mode text`), which takes **~2.4–2.6 s per 1 s chunk** on
+  3-camera YAM (~1.4 s per 1 s chunk on Franka EEF). Because of this latency,
+  **only the fine-tuned checkpoint (`hxma/SageVLA-A2-RoboColosseum`) is suitable
+  for real-time YAM arena evaluation** under default settings; if ~0.25 s/chunk
+  latency is specifically required to run `SageVLA-A2-base`, pass
+  `--sagevla-reasoning-mode none` to skip text generation (trading off zero-shot
+  subtask reasoning).
+- **Franka EEF convention (`sagevla_a2_franka_eef`):** Wire state and actions
+  are 7-D `[x, y, z, roll, pitch, yaw, gripper]` in the Franka base frame using
+  **extrinsic `xyz` Euler angles** (`Rotation.from_euler("xyz", [roll, pitch, yaw])`,
+  `R = Rz(yaw) @ Ry(pitch) @ Rx(roll)`) and wire gripper **`0` = open, `1` =
+  closed** (matching DROID 1.0.1). Inside `SageVLAA2Runtime`, the gripper is
+  negated (`-gripper` in `[-1, 0]`, larger = more open) and poses are mapped
+  through the canonical UMI tool-frame rotation before unnormalizing and
+  converting back to base-frame extrinsic `xyz` and `[0, 1]` (`0` = open,
+  `1` = closed) on return.
 - **Original model output (`raw_actions`):** The model predicts 50-step chunks;
   the worker returns the full unclipped 50-step prediction in `raw_actions` with
   `raw_action_source: "model_output_before_action_safety_clipping"`, alongside
@@ -77,7 +100,7 @@ hf download hxma/SageVLA-A2-RoboColosseum \
 conda activate sagevla
 colosseum-policy-model sagevla_a2 \
   --robot-type yam \
-  --checkpoint ~/colosseum-policy-server/models/SageVLA-A2-base \
+  --checkpoint ~/colosseum-policy-server/models/SageVLA-A2-RoboColosseum \
   --source-root ~/colosseum-policy-server/third_party/SageVLA-A-series \
   --base-model ~/colosseum-policy-server/models/Qwen3.5-4B \
   --port 8210
