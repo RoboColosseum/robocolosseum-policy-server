@@ -84,6 +84,11 @@ def parse_args(argv=None):
         action="store_true",
         help="disable SageVLA-A2 episode visual history replay",
     )
+    parser.add_argument(
+        "--sagevla-no-cuda-graph",
+        action="store_true",
+        help="disable SageVLA-A2 FlowSampler CUDA graph capture",
+    )
     args = parser.parse_args(argv)
     if args.robot_type == "g1" and args.model != "sagevla_a2":
         parser.error("--robot-type g1 is implemented only for sagevla_a2")
@@ -92,6 +97,7 @@ def parse_args(argv=None):
         or args.sagevla_reasoning_mode != "auto"
         or args.sagevla_return_steps is not None
         or args.sagevla_no_history
+        or args.sagevla_no_cuda_graph
     ) and args.model != "sagevla_a2":
         parser.error("--sagevla-* flags require sagevla_a2")
     if args.sagevla_return_steps is not None and not 1 <= args.sagevla_return_steps <= 50:
@@ -344,6 +350,7 @@ def main(argv=None):
             return_steps=args.sagevla_return_steps,
             num_steps=args.num_steps,
             use_history=not args.sagevla_no_history,
+            use_cuda_graph=not args.sagevla_no_cuda_graph,
             device=args.device,
             dtype=args.dtype,
         )

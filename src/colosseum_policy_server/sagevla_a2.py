@@ -415,6 +415,7 @@ class SageVLAA2Runtime:
         return_steps: int | None = None,
         num_steps: int = 10,
         use_history: bool = True,
+        use_cuda_graph: bool = True,
         device: str = "cuda",
         dtype: str = "bfloat16",
     ) -> None:
@@ -441,14 +442,18 @@ class SageVLAA2Runtime:
         self.return_steps = effective_return
         self.num_steps = num_steps
         self.use_history = bool(use_history)
+        self.use_cuda_graph = bool(use_cuda_graph)
+        self._flow_sampler: Any = None
 
         os.environ["HF_HUB_OFFLINE"] = "1"
         os.environ["TRANSFORMERS_OFFLINE"] = "1"
-        src_dir = str(source_root / "src")
-        if src_dir not in sys.path:
-            sys.path.insert(0, src_dir)
+        for extra_path in (str(source_root), str(source_root / "src")):
+            if extra_path not in sys.path:
+                sys.path.insert(0, extra_path)
 
         import torch
+        if hasattr(torch, "backends") and hasattr(torch.backends, "cuda"):
+            torch.backends.cuda.matmul.allow_tf32 = True
         from lerobot.configs.policies import PreTrainedConfig
         from lerobot.policies.sagevla_a2 import SageVLAA2Policy
         from lerobot.policies.sagevla_a2.configuration_sagevla_a2 import make_processor_transform
@@ -469,7 +474,11 @@ class SageVLAA2Runtime:
         config.vlm_model_name_or_path = str(base_model)
         config.device = None
         config.dtype = dtype
-        config.attn_implementation = "sdpa"
+        try:
+            import flash_attn as _flash_attn  # noqa: F401
+            config.attn_implementation = "flash_attention_2"
+        except ImportError:
+            config.attn_implementation = "sdpa"
         config.inference_order = "action_first"
         config.future_first_probability = 0.0
 
@@ -518,7 +527,61 @@ class SageVLAA2Runtime:
             **{key: blank for key in self.image_keys},
         }
         self.infer(warmup_payload)
+        self._maybe_capture_cuda_graph(warmup_payload)
         self.reset_episode()
+
+    def _maybe_capture_cuda_graph(self, warmup_payload: dict[str, Any]) -> None:
+        if not self.use_cuda_graph or getattr(self.device, "type", None) != "cuda":
+            return
+        try:
+            from deploy.infer_sagevla_a2 import GRAPH_TOLERANCE, FlowSampler, euler_reference
+        except Exception:
+            log.debug("FlowSampler unavailable; keeping eager denoise loop", exc_info=True)
+            return
+        try:
+            torch = self._torch
+            model = self.policy.model
+            raw_cameras = [self._to_chw_float(warmup_payload[k], k) for k in self.image_keys]
+            resized = [self._resize_to_long_side(c, self.config.image_resize_long_side, "bilinear") for c in raw_cameras]
+            sample: dict[str, Any] = {
+                "observation.state": torch.from_numpy(self._encode_state(np.asarray(warmup_payload["state"], np.float32))),
+                "task": warmup_payload["instruction"],
+            }
+            for idx in range(self.config.max_num_views):
+                if idx < len(resized):
+                    sample[f"observation.images.image{idx}"] = resized[idx]
+                    sample[f"observation.images.image{idx}_mask"] = torch.tensor(True)
+                else:
+                    sample[f"observation.images.image{idx}"] = torch.ones_like(resized[0])
+                    sample[f"observation.images.image{idx}_mask"] = torch.tensor(False)
+            model_input = self.processor.build_inference(
+                sample, history=(), inference_order="action_first", view_indices=(0,), language={}, generate=()
+            )
+            batch = {}
+            cast_bf16 = self.config.dtype == "bfloat16"
+            for key, value in model_input.items():
+                tensor = torch.as_tensor(value).unsqueeze(0).to(device=self.device)
+                if tensor.is_floating_point() and cast_bf16:
+                    tensor = tensor.to(torch.bfloat16)
+                batch[key] = tensor
+            with torch.no_grad(), self._inference_autocast(model):
+                pkv, mask, anchor, _, _ = model._prefix_stage(batch, requested_order=self._requested_order)
+            state_f32 = batch["observation.state"].to(torch.float32)
+            max_prefix_len = max(int(mask.shape[1]), int(self.config.max_prompt_tokens)) + int(self.config.max_subtask_tokens) + 64
+            candidate = FlowSampler(model, num_steps=self.num_steps, max_prefix_len=max_prefix_len)
+            candidate.load(pkv, mask, anchor, state_f32)
+            candidate.capture()
+            candidate.noise.normal_()
+            noise = candidate.noise.clone()
+            eager_out = euler_reference(model, self.num_steps, pkv, mask, anchor, state_f32, noise)
+            diff = float((candidate.replay() - eager_out).abs().max())
+            if diff <= GRAPH_TOLERANCE:
+                self._flow_sampler = candidate
+                log.info("Captured SageVLA-A2 FlowSampler CUDA graph (max|diff|=%.2e)", diff)
+            else:
+                log.warning("Dropped SageVLA-A2 FlowSampler CUDA graph: max|diff|=%.2e > %.0e", diff, GRAPH_TOLERANCE)
+        except Exception:
+            log.warning("SageVLA-A2 FlowSampler CUDA graph capture failed; using eager denoise", exc_info=True)
 
     def _to_chw_float(self, frame: Any, key: str):
         array = np.asarray(frame)
@@ -598,10 +661,13 @@ class SageVLAA2Runtime:
             past_key_values, attention_mask, anchor, _, subtask_ids = model._prefix_stage(
                 batch, requested_order=self._requested_order
             )
+            state_f32 = batch["observation.state"].to(torch.float32)
+            if self._flow_sampler is not None and num_steps == self.num_steps:
+                chunk = self._flow_sampler.sample(past_key_values, attention_mask, anchor, state_f32)
+                return chunk[0].detach().float().cpu().numpy(), subtask_ids
             noise = model.sample_noise((1, self.config.chunk_size, self.config.max_action_dim), self.device)
             dt = -1.0 / num_steps
             x_t = noise.to(torch.float32)
-            state_f32 = batch["observation.state"].to(torch.float32)
             time_value = torch.tensor(1.0, dtype=torch.float32, device=self.device)
             while time_value >= -dt / 2:
                 velocity = model.denoise_step(
