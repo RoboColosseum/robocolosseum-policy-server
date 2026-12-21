@@ -1,0 +1,12 @@
+# Pinned runtime constraints for the SageVLA-A2 GPU worker environment
+# Upstream repository: https://github.com/Sage-PhysicalAI/SageVLA-A-series @ 3a6b7a46aa479dd0b6a3af6a59ada366b3e34dd8
+# Python 3.11, CUDA 12.8 (install torch/torchvision from https://download.pytorch.org/whl/cu128 first)
+transformers==5.2.0
+safetensors==0.8.0
+accelerate==1.14.0
+huggingface-hub==1.22.0
+omegaconf==2.3.1
+einops==0.8.2
+numpy==2.2.6
+pillow==12.2.0
+filelock>=3.13

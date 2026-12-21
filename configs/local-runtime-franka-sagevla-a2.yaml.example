@@ -1,0 +1,77 @@
+# Replace all /path/to placeholders. Each launcher points to colosseum-policy-model
+# inside a dedicated SageVLA-A2 GPU environment; see docs/sagevla-a2.md.
+host: 127.0.0.1
+port: 8000
+log_dir: local-policy-logs
+start_timeout_seconds: 600
+backend:
+  name: droid
+  options:
+    external_sensor: head_image
+    wrist_sensor: left_image
+    right_sensor: right_image
+    http_timeout_seconds: 120
+models:
+  # Pretrained zero-shot foundation checkpoint (DROID EEF 7-D cartesian_position + text reasoning)
+  - name: sagevla-a2-base-franka
+    url: https://huggingface.co/InternRobotics/SageVLA-A2-base
+    revision: de8f3625c0e65c2b8a9601bf6b0e59df76b60f7a
+    action_space: cartesian_position
+    action_dim: 7
+    control_hz: 15
+    max_horizon: 15
+    endpoint: http://127.0.0.1:9115
+    backend_options:
+      adapter: sagevla_a2_franka_eef
+      num_steps: 10
+    launcher:
+      - /path/to/sagevla-env/bin/colosseum-policy-model
+      - sagevla_a2
+      - --robot-type
+      - franka
+      - --checkpoint
+      - /path/to/models/SageVLA-A2-base
+      - --source-root
+      - /path/to/SageVLA-A-series
+      - --base-model
+      - /path/to/models/Qwen3.5-4B
+      - --sagevla-embodiment
+      - franka_droid_eef
+      - --sagevla-reasoning-mode
+      - text
+      - --sagevla-return-steps
+      - "15"
+      - --port
+      - "9115"
+
+  # Multi-embodiment RoboColosseum fine-tuned checkpoint (8-D joint_position, action_only)
+  - name: sagevla-a2-ft-franka
+    url: https://huggingface.co/hxma/SageVLA-A2-RoboColosseum
+    revision: fcbb5f21f048d07b17adfa74c7205dced01c7e2c
+    action_space: joint_position
+    action_dim: 8
+    control_hz: 15
+    max_horizon: 15
+    endpoint: http://127.0.0.1:9116
+    backend_options:
+      adapter: sagevla_a2_franka
+      num_steps: 10
+    launcher:
+      - /path/to/sagevla-env/bin/colosseum-policy-model
+      - sagevla_a2
+      - --robot-type
+      - franka
+      - --checkpoint
+      - /path/to/models/SageVLA-A2-RoboColosseum
+      - --source-root
+      - /path/to/SageVLA-A-series
+      - --base-model
+      - /path/to/models/Qwen3.5-4B
+      - --sagevla-embodiment
+      - robocolosseum_droid
+      - --sagevla-reasoning-mode
+      - none
+      - --sagevla-return-steps
+      - "15"
+      - --port
+      - "9116"

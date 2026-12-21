@@ -17,11 +17,13 @@ import numpy as np
 
 from .. import colosseum_pb2 as pb
 from ..backends.base import LocalModel
+from .bounds import check_bounds
 from .observation import _rgb, _state
 from ..numpy_wire import _json_array, _json_decode, _msgpack_default, _msgpack_object, _groot_default
 
 
-_ADAPTERS = frozenset({"molmoact2", "pi05_lerobot", "groot_n17", "g05", "lap_3b"})
+_SAGEVLA_ADAPTERS = frozenset({"sagevla_a2_franka", "sagevla_a2_franka_eef"})
+_ADAPTERS = frozenset({"molmoact2", "pi05_lerobot", "groot_n17", "g05", "lap_3b"}) | _SAGEVLA_ADAPTERS
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,8 @@ class DroidObservation:
     gripper: np.ndarray
     cartesian: np.ndarray
     instruction: str
+    right: np.ndarray | None = None
+    control_step: int = 0
 
 
 def create_backend(options: Mapping[str, Any]) -> "FrankaVLAAdapter":
@@ -56,23 +60,45 @@ class FrankaVLAAdapter:
         self.wrist_sensor = _nonempty(options.get("wrist_sensor", "left_image"), "wrist_sensor")
         if self.external_sensor == self.wrist_sensor:
             raise ValueError("external_sensor and wrist_sensor must differ")
+        right_sensor = options.get("right_sensor", "right_image")
+        if right_sensor is not None:
+            right_sensor = _nonempty(right_sensor, "right_sensor")
+            if right_sensor in {self.external_sensor, self.wrist_sensor}:
+                raise ValueError("right_sensor must differ from external_sensor and wrist_sensor")
+        self.right_sensor = right_sensor
         self.http_timeout = _positive_float(options.get("http_timeout_seconds", 30), "http_timeout_seconds")
 
     def validate(self, model: LocalModel) -> None:
         adapter = model.backend_options.get("adapter")
         if adapter not in _ADAPTERS:
             raise ValueError("backend_options.adapter is not a supported DROID adapter")
-        expected_space = {"pi05_lerobot": "joint_velocity", "lap_3b": "cartesian_position"}.get(adapter, "joint_position")
-        expected_dim = 7 if adapter == "lap_3b" else 8
+        expected_space = {
+            "pi05_lerobot": "joint_velocity",
+            "lap_3b": "cartesian_position",
+            "sagevla_a2_franka_eef": "cartesian_position",
+        }.get(adapter, "joint_position")
+        expected_dim = 7 if adapter in {"lap_3b", "sagevla_a2_franka_eef"} else 8
         if model.action_space != expected_space or model.action_dim != expected_dim:
             raise ValueError("model action space does not match the selected adapter")
+        if adapter in _SAGEVLA_ADAPTERS:
+            steps = model.backend_options.get("num_steps", 10)
+            if type(steps) is not int or not 1 <= steps <= 50:
+                raise ValueError("num_steps must be an integer in [1, 50]")
+            if not model.endpoint.startswith(("http://", "https://")):
+                raise ValueError("SageVLA-A2 Franka requires an HTTP endpoint")
 
-    async def infer(self, model: LocalModel, observation: pb.Observation) -> np.ndarray:
+    async def infer(self, model: LocalModel, observation: pb.Observation) -> np.ndarray | dict[str, Any]:
         self.validate(model)
         adapter = model.backend_options["adapter"]
-        source = self._observation(observation, require_cartesian=adapter in {"groot_n17", "lap_3b"})
+        source = self._observation(
+            observation,
+            require_cartesian=adapter in {"groot_n17", "lap_3b", "sagevla_a2_franka_eef"},
+            include_right=adapter in _SAGEVLA_ADAPTERS,
+        )
         if adapter == "molmoact2":
             return await asyncio.to_thread(self._molmo, model, source)
+        if adapter in _SAGEVLA_ADAPTERS:
+            return await asyncio.to_thread(self._sagevla, model, source)
         payload = self._payload(adapter, source)
         if adapter == "groot_n17":
             raw = await asyncio.to_thread(self._groot, model.endpoint, payload)
@@ -80,16 +106,26 @@ class FrankaVLAAdapter:
             _, raw = await self._websocket(model.endpoint, payload)
         return self._actions(adapter, raw, source, model.action_dim)
 
-    def _observation(self, observation: pb.Observation, *, require_cartesian: bool) -> DroidObservation:
+    def _observation(
+        self, observation: pb.Observation, *, require_cartesian: bool, include_right: bool = False
+    ) -> DroidObservation:
         if not observation.instruction.strip():
             raise ValueError("observation instruction is empty")
         images = {image.sensor_id: image for image in observation.sensors}
+        if len(images) != len(observation.sensors):
+            raise ValueError("duplicate camera sensor IDs")
         external = _rgb(images.get(self.external_sensor), self.external_sensor)
         wrist = _rgb(images.get(self.wrist_sensor), self.wrist_sensor)
+        right = None
+        if include_right and self.right_sensor is not None and self.right_sensor in images:
+            right = _rgb(images[self.right_sensor], self.right_sensor)
         joints = _state(observation, "joint_position", (7,))
         gripper = _state(observation, "gripper_position", (1,))
         cartesian = _state(observation, "cartesian_position", (6,)) if require_cartesian else np.empty(0, np.float32)
-        return DroidObservation(external, wrist, joints, gripper, cartesian, observation.instruction)
+        return DroidObservation(
+            external, wrist, joints, gripper, cartesian, observation.instruction,
+            right=right, control_step=int(observation.control_step),
+        )
 
     def _payload(self, adapter: str, source: DroidObservation) -> dict[str, Any]:
         if adapter == "pi05_lerobot":
@@ -144,6 +180,62 @@ class FrankaVLAAdapter:
         if not isinstance(raw, Mapping) or "actions" not in raw:
             raise ValueError("model service response is missing actions")
         return _finite_matrix(_json_decode(raw["actions"]), model.action_dim)
+
+    def _sagevla(self, model: LocalModel, source: DroidObservation) -> np.ndarray | dict[str, Any]:
+        adapter = model.backend_options["adapter"]
+        check_bounds(source.gripper, 0, 1, ("gripper",), "Franka gripper must be in [0, 1]")
+        state_vec = (
+            np.concatenate((source.cartesian, source.gripper))
+            if adapter == "sagevla_a2_franka_eef"
+            else np.concatenate((source.joints, source.gripper))
+        )
+        payload: dict[str, Any] = {
+            "external_cam": _json_array(source.external),
+            "wrist_cam": _json_array(source.wrist),
+            "instruction": source.instruction,
+            "state": _json_array(state_vec),
+            "num_steps": int(model.backend_options.get("num_steps", 10)),
+            "control_step": source.control_step,
+        }
+        if source.right is not None:
+            payload["right_cam"] = _json_array(source.right)
+        request = Request(
+            f"{model.endpoint.rstrip('/')}/act",
+            data=json.dumps(payload, separators=(",", ":")).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urlopen(request, timeout=self.http_timeout) as response:
+                raw = json.loads(response.read().decode("utf-8"))
+        except HTTPError as exc:
+            raise ValueError(f"model service returned HTTP {exc.code}") from exc
+        except (URLError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError("model service returned an invalid response") from exc
+        if not isinstance(raw, Mapping) or "error" in raw or "actions" not in raw:
+            raise ValueError("model service response is missing actions")
+        actions = _finite_matrix(_json_decode(raw["actions"]), model.action_dim)[: model.max_horizon]
+        grip_col = model.action_dim - 1
+        check_bounds(actions[:, [grip_col]], 0, 1, ("gripper",), "Franka action gripper must be in [0, 1]")
+        if "raw_actions" in raw:
+            try:
+                original = np.asarray(_json_decode(raw["raw_actions"]))
+                if (
+                    original.ndim == 2
+                    and original.shape[1] == model.action_dim
+                    and len(actions) <= len(original) <= 4096
+                    and original.dtype in (np.dtype("float32"), np.dtype("float64"))
+                    and np.isfinite(original).all()
+                    and raw.get("raw_action_source") == "model_output_before_action_safety_clipping"
+                ):
+                    return {
+                        "actions": actions,
+                        "raw_actions": original,
+                        "raw_action_source": raw["raw_action_source"],
+                    }
+            except (ValueError, TypeError, KeyError, OverflowError):
+                return actions
+        return actions
 
     async def _websocket(self, endpoint: str, payload: Mapping[str, Any]) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
         try:
