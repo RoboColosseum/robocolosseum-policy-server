@@ -423,14 +423,18 @@ def test_pretrained_base_defaults_to_text_reasoning_and_tracks_memory(sagevla_as
     blank = np.zeros((8, 8, 3), dtype=np.uint8)
     state = np.array([0.4, 0.0, 0.3, 0.1, 0.0, -0.1, 0.2], dtype=np.float32)
 
-    calls["subtask_text"] = "Memory: none\nScene: cup on table\nSubtask: grasp cup"
+    calls["subtask_text"] = "Scene: cup on table\nSubtask: grasp cup"
     res = worker.infer({"external_cam": blank, "wrist_cam": blank, "state": state, "instruction": "move cup", "control_step": 0})
     assert res["actions"].shape == (15, 7)
-    assert calls["build_inference"][-1][1]["generate"] == ("Memory", "Scene", "Subtask")
+    # Before any subtask has completed, Memory is empty and omitted (only Scene + Subtask generated)
+    assert calls["build_inference"][-1][1]["language"] == {}
+    assert calls["build_inference"][-1][1]["generate"] == ("Scene", "Subtask")
 
-    calls["subtask_text"] = "Memory: grasp cup\nScene: holding cup\nSubtask: place cup"
+    calls["subtask_text"] = "Scene: holding cup\nSubtask: place cup"
     worker.infer({"external_cam": blank, "wrist_cam": blank, "state": state, "instruction": "move cup", "control_step": 15})
-    # First subtask didn't transition yet so memory is still empty on call 2; after call 2 transitions to "place cup", memory becomes "grasp cup"
+    assert calls["build_inference"][-1][1]["language"] == {}
+    assert calls["build_inference"][-1][1]["generate"] == ("Scene", "Subtask")
+    # After call 2 transitions to "place cup", memory becomes "grasp cup" and is passed as forced prefix
     worker.infer({"external_cam": blank, "wrist_cam": blank, "state": state, "instruction": "move cup", "control_step": 30})
     assert calls["build_inference"][-1][1]["language"] == {"Memory": "grasp cup"}
     assert calls["build_inference"][-1][1]["generate"] == ("Scene", "Subtask")

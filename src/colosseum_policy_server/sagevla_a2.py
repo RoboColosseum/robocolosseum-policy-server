@@ -479,8 +479,11 @@ class SageVLAA2Runtime:
             else reasoning_mode
         )
         self.reasoning_mode = resolved_reasoning
+        # In pretraining, Memory (previous_sub_task) is omitted until the first subtask finishes;
+        # once _language_state["memory"] is populated, infer() passes it as a forced Memory prefix
+        # ahead of generated ("Scene", "Subtask").
         self.generate_fields: tuple[str, ...] = (
-            ("Memory", "Scene", "Subtask") if resolved_reasoning == "text" else ()
+            ("Scene", "Subtask") if resolved_reasoning == "text" else ()
         )
 
         self.config = config
