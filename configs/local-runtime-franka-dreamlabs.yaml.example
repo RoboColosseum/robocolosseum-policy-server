@@ -1,0 +1,34 @@
+# Dream-only Franka (DROID) runtime. Credentials are supplied outside this file (DREAM_API_KEY or
+# ~/.dreamlabs/credentials). Needs Python 3.11+ with `dreamlabs>=1.0.67` for Dream's Franka IK; see
+# docs/dreamlabs-franka.md.
+host: 127.0.0.1
+port: 8000
+log_dir: local-policy-logs
+start_timeout_seconds: 600
+backend:
+  name: auto
+  options:
+    dreamlabs:
+      checkpoint: dreamlabs/dream-1-beta
+      # Franka defaults (set by the backend, listed here for visibility): 20 Hz plan rows, no planner hold.
+      # plan_hz: 20
+      # hold_asks: 0
+      # Which Client cameras are Dream's overhead and wrist views; same defaults as the Franka VLA adapter.
+      # external_sensor: head_image
+      # wrist_sensor: left_image
+      # Closed Robotiq 2F-85 fingertips along the flange's +Z, in meters; check with `dreamcli tcp`.
+      # tcp_offset_m: 0.165
+models:
+  - name: dream-1
+    model_type: vla
+    url: https://huggingface.co/dreamlabs/dream-1
+    revision: '0000000000000000000000000000000000000000'
+    subfolder: /
+    action_space: joint_position
+    action_dim: 8
+    control_hz: 15
+    max_horizon: 48
+    endpoint: ws://127.0.0.1:8000
+    backend_options:
+      backend: dreamlabs
+      robot_type: franka

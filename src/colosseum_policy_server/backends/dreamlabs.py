@@ -1,4 +1,4 @@
-"""Dream Labs backend: a Dream model on a bimanual YAM or a bimanual SO-ARM101 through the public `dreamlabs-client`
+"""Dream Labs backend: a Dream model on a bimanual YAM, a bimanual SO-ARM101 or a Franka (DROID) through the public `dreamlabs-client`
 library.
 
 How a trial runs:
@@ -15,6 +15,13 @@ On a bimanual SO-ARM101 (`robot_type: bi_so101`) the model, which was trained on
 and the dream client turns the poses into the arms' joints with Dream's own IK for its SO-101 station arm
 (`so101_faas`): `_So101Wire` converts the Client's LeRobot degrees and 0-100 grippers to that arm's radians and
 0-1 grips and back. That IK ships in the `dreamlabs` library (Python 3.11 or newer), not in `dreamlabs-client`.
+
+On a Franka (`robot_type: franka`, DROID setup) the same client IK runs on Dream's bundled `franka_right.urdf`
+(`fr3_link0` to `fr3_hand`, -45 deg coupler included) with the TCP 0.165 m down the flange's Z, at the closed
+Robotiq 2F-85 fingertips: `_FrankaWire` sends the arm as Dream's right arm (left arm parked at DROID's rest pose,
+left wrist camera black) and turns Dream's 0-1 open grip into DROID's 1-closed command through a 0.36 / 0.52
+hysteresis, because DROID's `execute()` snaps the grip at 0.5 and Dream's ~0.43 pre-grasp would close it in mid-air.
+From Dream Labs' fix of 19 Dec 2026 (`franka_droid_dreamlabs_fix.py`, Option A); needs `dreamlabs` 1.0.67 or newer.
 
 The API key is read by the dream client itself, from `DREAM_API_KEY` or `~/.dreamlabs/credentials`.
 """
@@ -57,7 +64,24 @@ SO101_BODY = {
 }
 SO101_JOINTS = 5
 SO101_GRIPPER_OPEN = 100.0
-ROBOTS = ("yam", "bi_so101")
+# Fixed by Dream Labs' Franka DROID wire (franka_droid_dreamlabs_fix.py, 19 Dec 2026): the Franka is Dream's right arm.
+FRANKA_JOINTS = 7
+FRANKA_REST_RAD = (0.0, -0.7854, 0.0, -2.3562, 0.0, 1.5708, 0.7854)  # DROID home; also the parked left arm
+FRANKA_TCP_OFFSET_M = 0.165  # closed Robotiq 2F-85 fingertips along the flange's +Z; check with `dreamcli tcp`
+# Dream grip (0 closed, 1 open) to DROID's binary command (1 closed): close below, open above, else keep.
+FRANKA_GRIP_CLOSE_BELOW = 0.36
+FRANKA_GRIP_OPEN_ABOVE = 0.52
+FRANKA_BODY = {
+    "state": {"left_arm": [0, 7], "left_gripper": [7, 8], "right_arm": [8, 15], "right_gripper": [15, 16]},
+    "action": {"left_arm": [0, 7], "left_gripper": [7, 8], "right_arm": [8, 15], "right_gripper": [15, 16]},
+    "video": {role: f"observation.images.{role}" for role in ("overhead", "wrist_l", "wrist_r")},
+    "head_camera": "overhead",
+}
+# Per-robot playback defaults that differ from the YAM ones: Dream Labs found hold_asks=3 stalls Franka chunks
+# 4.5-9 s, so the Franka plays at 20 Hz with no hold and lets the dream client prefetch.
+ROBOT_DEFAULTS = {"franka": {"hold_asks": 0, "plan_hz": 20}}
+IK_WAIT_S = 60.0
+ROBOTS = ("yam", "bi_so101", "franka")
 
 # Defaults of the backend options of the same name in lower case (configs/local-runtime-yam-dreamlabs.yaml.example).
 # Model rows per second, as Dream Labs' YAM stations play them, ramping linearly from one row to the next.
@@ -215,6 +239,112 @@ class _So101Wire:
                 "q_r_chunk": [*radians[SO101_JOINTS:].tolist(), float(grips[1])]}
 
 
+def _franka_arm_file(tcp_offset_m: float) -> str:
+    """Write the dream client's arm file for the Franka (Dream's bundled URDF) and return its path."""
+    import json
+    import tempfile
+    from pathlib import Path
+
+    from dream_ik.specs import ASSETS
+
+    urdf = Path(ASSETS) / "franka_right.urdf"
+    if not urdf.is_file():
+        raise FileNotFoundError(f"{urdf} not found; the Franka needs dreamlabs 1.0.67 or newer")
+    spec = {"urdf": str(urdf), "base": "fr3_link0", "flange": "fr3_hand", "tcp": [0.0, 0.0, float(tcp_offset_m)],
+            "approach": [0.0, 0.0, 1.0], "jaw": [0.0, -1.0, 0.0], "rest": list(FRANKA_REST_RAD)}
+    path = Path(tempfile.gettempdir()) / f"franka_droid_dreamlabs_{tcp_offset_m:g}.json"
+    path.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+    return str(path)
+
+
+def _franka_grip(dream_grip: float, closed: bool) -> float:
+    """Return DROID's grip command (1 closed, 0 open) for Dream's grip (0 closed, 1 open), with hysteresis."""
+    grip = float(np.clip(dream_grip, 0.0, 1.0))
+    if grip < FRANKA_GRIP_CLOSE_BELOW:
+        return 1.0
+    if grip > FRANKA_GRIP_OPEN_ABOVE:
+        return 0.0
+    return 1.0 if closed else 0.0
+
+
+_BLACK_JPEG = None
+
+
+def _black_jpeg() -> str:
+    """A black frame for Dream's unused left wrist camera, encoded once."""
+    global _BLACK_JPEG
+    if _BLACK_JPEG is None:
+        _BLACK_JPEG = _jpeg(np.zeros((FRAME_SIZE[1], FRAME_SIZE[0], 3), np.uint8))
+    return _BLACK_JPEG
+
+
+class _FrankaWire:
+    """The map between the Client's Franka DROID contract and Dream's Franka wire (Dream Labs' Option A).
+
+    Client: `joint_position` is 7 radians, `gripper_position` is 1 value from 0 open to 1 closed, an action is the
+    7 joints then the grip, and DROID closes the gripper when the grip is above 0.5.
+    Dream: the Franka is the right arm (7 radians, grip 0 closed to 1 open) with the left arm parked; the client
+    solves the model's pose answer to the joints with Dream's IK on `franka_right.urdf`.
+    Cameras: `external_sensor` (default head_image) is Dream's overhead, `wrist_sensor` (default left_image) its
+    right wrist, the same defaults as the Franka VLA adapter.
+    """
+
+    def __init__(self, options):
+        self.external_sensor = str(options.get("external_sensor", "head_image"))
+        self.wrist_sensor = str(options.get("wrist_sensor", "left_image"))
+        if self.external_sensor == self.wrist_sensor:
+            raise ValueError("external_sensor and wrist_sensor must differ")
+        self.tcp_offset_m = float(options.get("tcp_offset_m", FRANKA_TCP_OFFSET_M))
+        self.arm_file = options.get("arm_file")
+        self.closed = False  # DROID's grip at the last observation: where the hysteresis starts
+
+    def ik(self) -> dict:
+        if self.arm_file is None:
+            self.arm_file = _franka_arm_file(self.tcp_offset_m)
+        return {"arm": str(self.arm_file), "head": "eef"}
+
+    def inputs(self, observation: pb.Observation):
+        """Return the model's frames and state for a Client observation; raise ValueError on a malformed one."""
+        if not observation.instruction.strip():
+            raise ValueError("observation instruction is empty")
+        images = {image.sensor_id: image for image in observation.sensors}
+        if len(images) != len(observation.sensors):
+            raise ValueError("Duplicate camera sensor IDs")
+        joints = _state(observation, "joint_position", (FRANKA_JOINTS,)).astype(np.float64)
+        grip = _state(observation, "gripper_position", (1,)).astype(np.float64)
+        check_bounds(grip, 0, 1, ("gripper",), "Franka gripper must be in [0, 1]")
+        self.closed = bool(grip[0] > 0.5)
+        frames = {"video.overhead": _jpeg(_rgb(images.get(self.external_sensor), self.external_sensor)),
+                  "video.wrist_r": _jpeg(_rgb(images.get(self.wrist_sensor), self.wrist_sensor)),
+                  "video.wrist_l": _black_jpeg()}
+        state = {"prompt": observation.instruction,
+                 "state.right_arm": joints.tolist(), "state.right_grip": [1.0 - float(grip[0])],
+                 "state.left_arm": list(FRANKA_REST_RAD), "state.left_grip": [1.0]}
+        return frames, state
+
+    def chunk(self, reply) -> np.ndarray:
+        """Return a get_action() reply's right arm as one (H, 8) chunk of DROID joints and 0/1 grips."""
+        right = np.asarray(reply["q_r_chunk"], np.float64)
+        if right.ndim != 2 or right.shape[1] != FRANKA_JOINTS + 1 or not len(right):
+            raise ValueError(f"dream returned a right chunk of shape {right.shape}, not (H, {FRANKA_JOINTS + 1})")
+        if not np.isfinite(right).all():
+            raise ValueError("dream returned non-finite actions")
+        out = np.empty(right.shape, np.float32)
+        out[:, :FRANKA_JOINTS] = right[:, :FRANKA_JOINTS]
+        closed = self.closed
+        for row in range(len(right)):
+            out[row, FRANKA_JOINTS] = command = _franka_grip(right[row, FRANKA_JOINTS], closed)
+            closed = command > 0.5
+        return out
+
+    def commanded(self, target: np.ndarray):
+        """Return the Client's last commanded 8-D target as the dream client's `commanded` rows."""
+        target = np.asarray(target, np.float64).reshape(FRANKA_JOINTS + 1)
+        return {"q_l_chunk": [*FRANKA_REST_RAD, 1.0],
+                "q_r_chunk": [*target[:FRANKA_JOINTS].tolist(),
+                              float(np.clip(1.0 - target[FRANKA_JOINTS], 0.0, 1.0))]}
+
+
 class DreamLabsBackend:
     """One trial's dream client session and the chunk the arms are playing.
 
@@ -227,13 +357,14 @@ class DreamLabsBackend:
         self.checkpoint = options["checkpoint"]
         if not isinstance(self.checkpoint, str) or not self.checkpoint:
             raise ValueError("dreamlabs backend requires a checkpoint, e.g. dreamlabs/dream-1-beta")
-        self.plan_hz = options.get("plan_hz", PLAN_HZ)
+        robot = canonical_robot(options.get("robot_type", "yam"))
+        defaults = ROBOT_DEFAULTS.get(robot, {})
+        self.plan_hz = options.get("plan_hz", defaults.get("plan_hz", PLAN_HZ))
         self.rows_per_call = options.get("rows_per_call", ROWS_PER_CALL)
         self.warmup_replies = options.get("warmup_replies", WARMUP_REPLIES)
         self.warmup_gap_s = options.get("warmup_gap_s", WARMUP_GAP_S)
-        self.hold_asks = options.get("hold_asks", HOLD_ASKS)
+        self.hold_asks = options.get("hold_asks", defaults.get("hold_asks", HOLD_ASKS))
         self.hold_period_s = options.get("hold_period_s", HOLD_PERIOD_S)
-        robot = canonical_robot(options.get("robot_type", "yam"))
         if robot not in ROBOTS:
             raise ValueError(f"dreamlabs backend supports robot_type {' or '.join(ROBOTS)}, not {robot!r}")
         self.options = options
@@ -251,6 +382,10 @@ class DreamLabsBackend:
             wire = _So101Wire(self.options)
             self._inputs, self._chunk, self._commanded = wire.inputs, wire.chunk, wire.commanded
             self.action_dim = 2 * (SO101_JOINTS + 1)
+        elif robot == "franka":
+            self._wire = _FrankaWire(self.options)
+            self._inputs, self._chunk, self._commanded = self._wire.inputs, self._wire.chunk, self._wire.commanded
+            self.action_dim = FRANKA_JOINTS + 1
         else:
             self._inputs = lambda observation: _model_inputs(observation)
             self._chunk = lambda reply: _chunk_from_reply(reply)
@@ -265,6 +400,11 @@ class DreamLabsBackend:
             # pose answer to this arm's joints. `embodiment` is read by the client only (camera roles, gripper
             # parts) and never sent.
             config.update({"robot": "other_embodiment", "ik": dict(SO101_IK), "embodiment": copy.deepcopy(SO101_BODY)})
+        elif self.robot == "franka":
+            # Dream Labs' Franka settings: 30 rows per chunk at 20 Hz, sync when a reply takes over 0.9 s.
+            config.update({"robot": "other_embodiment", "ik": self._wire.ik(),
+                           "embodiment": copy.deepcopy(FRANKA_BODY),
+                           "execution_horizon": 24 if int(self.plan_hz) >= 30 else 30, "sync_above_ms": 900})
         else:
             config["robot"] = "yam"
         config.update({"timeout_ms": 30000, "_record": False})
@@ -280,8 +420,9 @@ class DreamLabsBackend:
             raise ValueError(f"dreamlabs backend supports robot_type {' or '.join(ROBOTS)}, not {robot!r}")
         self._use_robot(robot)
         if model.action_space != "joint_position" or model.action_dim != self.action_dim:
-            raise ValueError("dreamlabs backend requires 14-D YAM joint_position" if robot == "yam"
-                             else "dreamlabs backend requires 12-D bimanual SO101 joint_position")
+            raise ValueError({"yam": "dreamlabs backend requires 14-D YAM joint_position",
+                              "bi_so101": "dreamlabs backend requires 12-D bimanual SO101 joint_position",
+                              "franka": "dreamlabs backend requires 8-D Franka joint_position"}[robot])
         if model.max_horizon < self.rows_per_call:
             raise ValueError(f"dreamlabs backend requires max_horizon of at least {self.rows_per_call}")
         if robot == "bi_so101" and not _dream_ik_installed():
@@ -289,6 +430,11 @@ class DreamLabsBackend:
                 "Dream-1 on a bimanual SO-ARM101 needs Dream's IK (`dream_ik`), which the `dreamlabs` library ships "
                 "for Python 3.11 or newer; in this environment run: uv pip install 'dreamlabs==1.0.37' "
                 "(see docs/bi-so101.md)")
+        if robot == "franka" and not _dream_ik_installed():
+            raise RuntimeError(
+                "Dream-1 on a Franka needs Dream's IK (`dream_ik`) with its bundled franka_right.urdf, which the "
+                "`dreamlabs` library ships for Python 3.11 or newer; in this environment run: "
+                "uv pip install -U 'dreamlabs>=1.0.67' dreamlabs-client (see docs/dreamlabs-franka.md)")
         import dream
 
         self._retry_stop.clear()
@@ -301,6 +447,9 @@ class DreamLabsBackend:
         # Cancelling preparation cannot stop its SDK thread. Keep the task alive
         # so end_session can wait for it before closing anything it creates.
         await asyncio.shield(self.startup_task)
+        if robot == "franka" and hasattr(self.client, "wait_for_ik"):
+            # Dream Labs: let the client's IK warm up before the first observation, or the first chunk stalls.
+            await asyncio.to_thread(self.client.wait_for_ik, IK_WAIT_S)
         self.plan_s = 0.0
         self.playing_since = None  # wall time the arms started the last call's targets; None while they wait
         self.played_s = 0.0
