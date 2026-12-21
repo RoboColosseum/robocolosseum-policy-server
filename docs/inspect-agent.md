@@ -177,6 +177,26 @@ DeepSeek (`deepseek-*` models) runs only through OpenRouter: it needs
 `deepseek/<name>`, for example `deepseek/deepseek-v4.1-flash-1017`, with
 `provider.only` `deepseek`, DeepSeek's own servers.
 
+### GPT through the A\*STAR AI Control Plane (optional)
+
+Set `llm_endpoint: astar` in a GPT model's `backend_options` to call the A\*STAR
+AI Control Plane (AICP) gateway (`https://gateway.aihub.a-star.edu.sg/aws`)
+instead of the relay, with an AICP API key as the Client's `openai` key
+(`llm_api_keys.openai: env:ASTAR_API_KEY`). The Router descriptor stays the same.
+The gateway takes only the Responses API and an `x-api-key` header (not Bearer),
+and its model IDs start with `global.openai.`: the backend adds that prefix to
+`api_model`, so set the gateway's spelling of the model:
+
+```yaml
+    backend_options:
+      llm_endpoint: astar
+      api_model: gpt-6.3-astra   # sends global.openai.gpt-6.3-astra for gpt-6-3-astra
+```
+
+`llm_endpoint: astar` cannot be combined with `api_base_url` or SO101 EEF. The
+gateway's AWS route may process data outside Singapore: check that the camera
+images meet A\*STAR's data rules before using it.
+
 Gemini needs a Client with the `google` key provider (`GEMINI_API_KEY`). The
 Router registers it as policyId `gemini-4-hydrogen-yam` and sends the model name
 `gemini-4-hydrogen`, with `url: https://generativelanguage.googleapis.com/v1beta`,
