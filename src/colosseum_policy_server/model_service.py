@@ -26,7 +26,7 @@ def parse_args(argv=None):
         "model",
         choices=["molmoact2", "pi05_lerobot", "groot_n17", "lap_3b", "g05", "lingbot_v2", "sagevla_a2"],
     )
-    parser.add_argument("--robot-type", choices=["franka", "yam", "so101", "g1"], default="franka",
+    parser.add_argument("--robot-type", choices=["franka", "yam", "so101"], default="franka",
                         help="embodiment (default: franka); so101: molmoact2/pi05_lerobot/groot_n17/g05/lingbot_v2/sagevla_a2")
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--tokenizer", type=Path)
@@ -62,7 +62,6 @@ def parse_args(argv=None):
             "franka_droid_eef",
             "Franka",
             "so_follower",
-            "unitree_g1",
         ],
         default="auto",
         help="SageVLA-A2 stats.json embodiment key (default: auto-detect from checkpoint stats)",
@@ -77,7 +76,7 @@ def parse_args(argv=None):
         "--sagevla-return-steps",
         type=int,
         default=None,
-        help="SageVLA-A2 steps returned per 50-step chunk (default: 30 for yam/g1, 15 for franka, 50 for so101)",
+        help="SageVLA-A2 steps returned per 50-step chunk (default: 30 for yam, 15 for franka, 50 for so101)",
     )
     parser.add_argument(
         "--sagevla-no-history",
@@ -90,8 +89,6 @@ def parse_args(argv=None):
         help="disable SageVLA-A2 FlowSampler CUDA graph capture",
     )
     args = parser.parse_args(argv)
-    if args.robot_type == "g1" and args.model != "sagevla_a2":
-        parser.error("--robot-type g1 is implemented only for sagevla_a2")
     if (
         args.sagevla_embodiment != "auto"
         or args.sagevla_reasoning_mode != "auto"

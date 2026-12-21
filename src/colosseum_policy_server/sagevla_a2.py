@@ -158,32 +158,12 @@ EMBODIMENTS: dict[str, EmbodimentSpec] = {
         delta_mask=(True,) * 5 + (False,),
         output_clips=((5, 0.0, 100.0, "gripper"),),
     ),
-    "unitree_g1": EmbodimentSpec(
-        name="unitree_g1",
-        robot_type="g1",
-        action_space="wbc",
-        action_dim=23,
-        default_return_steps=30,
-        prompt_control_mode="joint",
-        image_keys=("head_cam", "left_wrist_cam", "right_wrist_cam"),
-        optional_image_keys=(),
-        state_keys=("observation.state.wbc",),
-        action_keys=("action",),
-        delta_mask=(False,) * 3 + (True,) * 16 + (False,) * 4,
-        output_clips=(
-            (19, 0.0, 10.0, "left_trigger"),
-            (20, 0.0, 1.0, "left_squeeze"),
-            (21, 0.0, 10.0, "right_trigger"),
-            (22, 0.0, 1.0, "right_squeeze"),
-        ),
-    ),
 }
 
 _DEFAULT_EMBODIMENT_ORDER: dict[str, tuple[str, ...]] = {
     "yam": ("bi_yam_follower", "dual_arm_6dof"),
     "franka": ("robocolosseum_droid", "franka_droid_eef"),
     "so101": ("so_follower",),
-    "g1": ("unitree_g1",),
 }
 
 

@@ -75,10 +75,6 @@ def sagevla_assets(tmp_path: Path):
                     "observation.state": _stat(6),
                     "action": _stat(6),
                 },
-                "unitree_g1": {
-                    "observation.state.wbc": _stat(23),
-                    "action": _stat(23),
-                },
             }
         )
     )
@@ -590,12 +586,9 @@ def test_cli_validation_and_example_configs(sagevla_assets):
     )
     assert args.model == "sagevla_a2" and args.sagevla_return_steps == 30
 
-    # G1 accepted for sagevla_a2, rejected for other models
-    assert parse_args(
-        ["sagevla_a2", "--robot-type", "g1", "--checkpoint", str(ckpt_ft), "--source-root", str(source), "--base-model", str(base_model), "--port", "8212"]
-    ).robot_type == "g1"
+    # Robots outside the RoboColosseum contract are rejected
     with pytest.raises(SystemExit):
-        parse_args(["molmoact2", "--robot-type", "g1", "--checkpoint", str(ckpt_ft), "--port", "8212"])
+        parse_args(["sagevla_a2", "--robot-type", "g1", "--checkpoint", str(ckpt_ft), "--port", "8212"])
     # Embodiment mismatch with checkpoint stats fails closed at startup
     with pytest.raises(SystemExit):
         parse_args(
