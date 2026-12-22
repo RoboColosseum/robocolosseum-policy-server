@@ -342,18 +342,28 @@ def test_droid_eef_identity_relative_pose_preserves_current_pose():
 
 
 def test_history_slot_selection_across_step_cadences():
-    # Exact 15-step cadence (Franka 15 Hz, horizon 15)
-    assert select_episode_history_indices([0], 15, slot_count=32, slot_stride=15) == [0]
-    assert select_episode_history_indices([0, 15], 30, slot_count=32, slot_stride=15) == [0, 15]
-    assert select_episode_history_indices([0, 15, 30], 45, slot_count=32, slot_stride=15) == [0, 15, 30]
-    # 30-step cadence (YAM 30 Hz, horizon 30): no duplicate step indices
-    assert select_episode_history_indices([0], 30, slot_count=32, slot_stride=15) == [0]
-    assert select_episode_history_indices([0, 30], 60, slot_count=32, slot_stride=15) == [0, 30]
-    # Pin first frame repeats 0 twice when strided window moved past 0
+    # Exact 15-step cadence (horizon 15 matches slot_stride 15)
+    assert select_episode_history_indices([0], 15, slot_count=32, slot_stride=15) == [(0, 0)]
+    assert select_episode_history_indices([0, 15], 30, slot_count=32, slot_stride=15) == [(0, 0), (15, 15)]
+    assert select_episode_history_indices([0, 15, 30], 45, slot_count=32, slot_stride=15) == [
+        (0, 0),
+        (15, 15),
+        (30, 30),
+    ]
+    # Coarser 30/50-step cadences zero-order hold observed frames onto the 15-step target grid
+    assert select_episode_history_indices([0], 30, slot_count=32, slot_stride=15) == [(0, 0), (0, 15)]
+    assert select_episode_history_indices([0, 30], 60, slot_count=32, slot_stride=15) == [
+        (0, 0),
+        (0, 15),
+        (30, 30),
+        (30, 45),
+    ]
+    assert len(select_episode_history_indices([i * 50 for i in range(10)], 500, slot_count=32, slot_stride=15)) == 32
+    # Pin first frame repeats (0, 0) twice when strided window moved past 0
     pinned = select_episode_history_indices(
         [i * 15 for i in range(40)], 40 * 15, slot_count=4, slot_stride=15, pin_first_frame=True
     )
-    assert pinned == [0, 0, 36 * 15, 37 * 15, 38 * 15, 39 * 15]
+    assert pinned == [(0, 0), (0, 0), (36 * 15, 36 * 15), (37 * 15, 37 * 15), (38 * 15, 38 * 15), (39 * 15, 39 * 15)]
 
 
 def test_yam_runtime_delta_reorder_history_reset_and_gripper_clipping(sagevla_assets, monkeypatch, caplog):
@@ -372,7 +382,7 @@ def test_yam_runtime_delta_reorder_history_reset_and_gripper_clipping(sagevla_as
     out0 = worker.infer(
         {"top_cam": blank, "left_cam": blank, "right_cam": blank, "state": state, "instruction": "pick", "control_step": 0}
     )
-    assert out0["actions"].shape == (30, 14)
+    assert out0["actions"].shape == (15, 14)
     assert out0["raw_actions"].shape == (CHUNK_SIZE, 14)
     assert out0["raw_action_source"] == RAW_SOURCE
     expected_arms = state.copy()
@@ -384,12 +394,12 @@ def test_yam_runtime_delta_reorder_history_reset_and_gripper_clipping(sagevla_as
     assert sent_state[6] == 0.0 and sent_state[14] == 0.0
     assert sent_state[7] == pytest.approx(0.25, abs=1e-5) and sent_state[15] == pytest.approx(0.75, abs=1e-5)
 
-    # Step 30 -> history contains frame from step 0
+    # Step 30 -> history zero-order holds frame from step 0 onto target ticks [0, 15]
     worker.infer(
         {"top_cam": blank, "left_cam": blank, "right_cam": blank, "state": state, "instruction": "pick", "control_step": 30}
     )
     hist_slots = calls["build_inference"][-1][1]["history"]
-    assert [s.frame_index for s in hist_slots] == [0]
+    assert [s.frame_index for s in hist_slots] == [0, 15]
 
     # Step 0 of a new episode -> history resets cleanly!
     worker.infer(
@@ -615,6 +625,7 @@ def test_cli_validation_and_example_configs(sagevla_assets):
     ):
         cfg = RuntimeConfig.from_yaml(root / cfg_name)
         assert cfg.models
+        assert all(item.max_horizon == 15 for item in cfg.models.values())
 
     # DroidBackend also validates both Franka SageVLA-A2 entries directly
     franka_cfg = RuntimeConfig.from_yaml(root / "configs/local-runtime-franka-sagevla-a2.yaml.example")

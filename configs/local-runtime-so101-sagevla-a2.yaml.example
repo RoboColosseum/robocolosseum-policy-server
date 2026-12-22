@@ -18,7 +18,7 @@ models:
     action_space: joint_position
     action_dim: 6
     control_hz: 30
-    max_horizon: 50
+    max_horizon: 15
     endpoint: http://127.0.0.1:9219
     backend_options:
       robot_type: so101
@@ -41,6 +41,6 @@ models:
       - --sagevla-reasoning-mode
       - none
       - --sagevla-return-steps
-      - "50"
+      - "15"
       - --port
       - "9219"

@@ -10,7 +10,7 @@ backend:
     http_timeout_seconds: 120
 models:
   # Pretrained zero-shot foundation checkpoint (uses ABC-130k dual_arm_6dof stats + text reasoning).
-  # Note: text reasoning takes ~2.4-2.6 s per 1 s chunk on YAM; use sagevla-a2-ft-yam (~0.25 s/chunk)
+  # Note: text reasoning takes ~2.4-2.6 s per 0.5 s chunk on YAM; use sagevla-a2-ft-yam (~0.25 s/chunk)
   # for real-time arena evaluation, or pass --sagevla-reasoning-mode none for ~0.25 s/chunk without text reasoning.
   - name: sagevla-a2-base-yam
     model_type: vla
@@ -19,7 +19,7 @@ models:
     action_space: joint_position
     action_dim: 14
     control_hz: 30
-    max_horizon: 30
+    max_horizon: 15
     endpoint: http://127.0.0.1:8210
     backend_options:
       robot_type: yam
@@ -41,7 +41,7 @@ models:
       - --sagevla-reasoning-mode
       - text
       - --sagevla-return-steps
-      - "30"
+      - "15"
       - --port
       - "8210"
 
@@ -53,7 +53,7 @@ models:
     action_space: joint_position
     action_dim: 14
     control_hz: 30
-    max_horizon: 30
+    max_horizon: 15
     endpoint: http://127.0.0.1:8211
     backend_options:
       robot_type: yam
@@ -75,6 +75,6 @@ models:
       - --sagevla-reasoning-mode
       - none
       - --sagevla-return-steps
-      - "30"
+      - "15"
       - --port
       - "8211"

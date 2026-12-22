@@ -61,7 +61,7 @@ EMBODIMENTS: dict[str, EmbodimentSpec] = {
         robot_type="yam",
         action_space="joint_position",
         action_dim=14,
-        default_return_steps=30,
+        default_return_steps=15,
         prompt_control_mode="joint",
         image_keys=("top_cam", "left_cam", "right_cam"),
         optional_image_keys=(),
@@ -77,7 +77,7 @@ EMBODIMENTS: dict[str, EmbodimentSpec] = {
         robot_type="yam",
         action_space="joint_position",
         action_dim=14,
-        default_return_steps=30,
+        default_return_steps=15,
         prompt_control_mode="joint",
         image_keys=("top_cam", "left_cam", "right_cam"),
         optional_image_keys=(),
@@ -149,7 +149,7 @@ EMBODIMENTS: dict[str, EmbodimentSpec] = {
         robot_type="so101",
         action_space="joint_position",
         action_dim=6,
-        default_return_steps=50,
+        default_return_steps=15,
         prompt_control_mode="joint",
         image_keys=("external_cam", "wrist_cam"),
         optional_image_keys=(),
@@ -355,8 +355,8 @@ def select_episode_history_indices(
     slot_count: int,
     slot_stride: int,
     pin_first_frame: bool = False,
-) -> list[int]:
-    """Map the training stride grid before control_step onto actually observed episode steps."""
+) -> list[tuple[int, int]]:
+    """Map the training stride grid before control_step onto zero-order-held (observed_step, frame_index) pairs."""
     if control_step <= 0 or not observed_steps:
         return []
     targets = [
@@ -364,21 +364,13 @@ def select_episode_history_indices(
         for step in range(slot_count, 0, -1)
         if control_step - step * slot_stride >= 0
     ]
-    if pin_first_frame and control_step > 0 and targets[:1] != [0]:
+    if pin_first_frame and targets[:1] != [0]:
         targets = [0, 0, *targets]
-    selected: list[int] = []
-    pinned_remaining = 2 if (pin_first_frame and targets[:2] == [0, 0]) else 0
+    selected: list[tuple[int, int]] = []
     for target in targets:
         candidates = [obs_step for obs_step in observed_steps if obs_step <= target]
-        if not candidates:
-            continue
-        chosen = candidates[-1]
-        if pinned_remaining > 0 and chosen == 0:
-            selected.append(0)
-            pinned_remaining -= 1
-            continue
-        if chosen not in selected:
-            selected.append(chosen)
+        if candidates:
+            selected.append((candidates[-1], target))
     return selected
 
 
@@ -608,7 +600,7 @@ class SageVLAA2Runtime:
         if not self.use_history or control_step is None or not self._history:
             return []
         by_step = {step: frame for step, frame in self._history}
-        chosen_steps = select_episode_history_indices(
+        chosen_slots = select_episode_history_indices(
             [step for step, _ in self._history],
             control_step,
             slot_count=self.config.context_slot_count,
@@ -616,8 +608,8 @@ class SageVLAA2Runtime:
             pin_first_frame=bool(getattr(self.config, "pin_first_frame", False)),
         )
         return [
-            self._ContextSlot(image=by_step[step].float() / 255.0, frame_index=step)
-            for step in chosen_steps
+            self._ContextSlot(image=by_step[obs_step].float() / 255.0, frame_index=target)
+            for obs_step, target in chosen_slots
         ]
 
     def _record_history(self, control_step: int, head_chw) -> None:

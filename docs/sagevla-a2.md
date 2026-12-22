@@ -9,11 +9,11 @@ Colosseum's loopback HTTP `/act` service.
 
 | Checkpoint | Robot | Adapter | `stats.json` Key | Action Space & Dim | Rate / Horizon | Gripper Range | Cameras Used |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| `InternRobotics/SageVLA-A2-base` (`de8f3625c0e65c2b8a9601bf6b0e59df76b60f7a`) | `yam` | `sagevla_a2_yam` | `dual_arm_6dof` | `joint_position`, 14-D | 30 Hz, 30 steps | `[0, 1]` (`0`=closed, `1`=open) | `head_image`, `left_image`, `right_image` |
+| `InternRobotics/SageVLA-A2-base` (`de8f3625c0e65c2b8a9601bf6b0e59df76b60f7a`) | `yam` | `sagevla_a2_yam` | `dual_arm_6dof` | `joint_position`, 14-D | 30 Hz, 15 steps | `[0, 1]` (`0`=closed, `1`=open) | `head_image`, `left_image`, `right_image` |
 | `InternRobotics/SageVLA-A2-base` (`de8f3625c0e65c2b8a9601bf6b0e59df76b60f7a`) | `franka` | `sagevla_a2_franka_eef` | `franka_droid_eef` | `cartesian_position`, 7-D (`[x,y,z,roll,pitch,yaw,gripper]`, extrinsic `xyz` Euler) | 15 Hz, 15 steps | `[0, 1]` (`0`=open, `1`=closed) | `head_image`, `left_image`, optional `right_image` |
-| `hxma/SageVLA-A2-RoboColosseum` (`fcbb5f21f048d07b17adfa74c7205dced01c7e2c`) | `yam` | `sagevla_a2_yam` | `bi_yam_follower` | `joint_position`, 14-D | 30 Hz, 30 steps | `[0, 1]` (`0`=closed, `1`=open) | `head_image`, `left_image`, `right_image` |
+| `hxma/SageVLA-A2-RoboColosseum` (`fcbb5f21f048d07b17adfa74c7205dced01c7e2c`) | `yam` | `sagevla_a2_yam` | `bi_yam_follower` | `joint_position`, 14-D | 30 Hz, 15 steps | `[0, 1]` (`0`=closed, `1`=open) | `head_image`, `left_image`, `right_image` |
 | `hxma/SageVLA-A2-RoboColosseum` (`fcbb5f21f048d07b17adfa74c7205dced01c7e2c`) | `franka` | `sagevla_a2_franka` | `robocolosseum_droid` | `joint_position`, 8-D | 15 Hz, 15 steps | `[0, 1]` (`0`=open, `1`=closed) | `head_image`, `left_image`, optional `right_image` |
-| `hxma/SageVLA-A2-RoboColosseum` (`fcbb5f21f048d07b17adfa74c7205dced01c7e2c`) | `so101` | `sagevla_a2_so101` | `so_follower` | `joint_position`, 6-D (`joint_frame: current`, deg) | 30 Hz, 50 steps | `[0, 100]` (`0`=closed, `100`=open) | `head_image`, `left_image` |
+| `hxma/SageVLA-A2-RoboColosseum` (`fcbb5f21f048d07b17adfa74c7205dced01c7e2c`) | `so101` | `sagevla_a2_so101` | `so_follower` | `joint_position`, 6-D (`joint_frame: current`, deg) | 30 Hz, 15 steps | `[0, 100]` (`0`=closed, `100`=open) | `head_image`, `left_image` |
 
 - **Expected GPU memory:** ~10.5 GiB PyTorch allocated in `bfloat16` (~12–14 GB
   total VRAM including CUDA context; recommend station GPU ≥ 16 GB VRAM).
@@ -24,7 +24,7 @@ Colosseum's loopback HTTP `/act` service.
   evaluation across YAM, Franka, and SO-101. For zero-shot evaluation, the
   pretrained checkpoint (`InternRobotics/SageVLA-A2-base`) relies on
   autoregressive `Memory / Scene / Subtask` text reasoning
-  (`--sagevla-reasoning-mode text`), which takes **~2.4–2.6 s per 1 s chunk** on
+  (`--sagevla-reasoning-mode text`), which takes **~2.4–2.6 s per 0.5 s chunk** on
   3-camera YAM (~1.4 s per 1 s chunk on Franka EEF). Because of this latency,
   **only the fine-tuned checkpoint (`hxma/SageVLA-A2-RoboColosseum`) is suitable
   for real-time YAM arena evaluation** under default settings; if ~0.25 s/chunk
@@ -44,9 +44,13 @@ Colosseum's loopback HTTP `/act` service.
   the worker returns the full unclipped 50-step prediction in `raw_actions` with
   `raw_action_source: "model_output_before_action_safety_clipping"`, alongside
   the gripper-clipped prefix `actions[:return_steps]`.
-- **Episode history:** Adapters forward `Observation.control_step`. The worker
-  resets its head-camera history buffer and language memory automatically whenever
-  `control_step == 0` (or decreases at a new trial boundary).
+- **Episode history:** All embodiments default to `return_steps = 15` (`max_horizon: 15`),
+  aligning chunk observations directly with the 32-frame `context_slot_stride = 15`
+  training video history grid (and zero-order holding observed head frames onto
+  the 15-step history grid if `return_steps > 15`). Adapters forward
+  `Observation.control_step`, and the worker resets its head-camera history buffer
+  and language memory automatically whenever `control_step == 0` (or decreases at
+  a new trial boundary).
 
 ## Dedicated GPU Environment
 
@@ -110,7 +114,7 @@ In another terminal:
 
 ```bash
 uv run --no-sync python scripts/check_yam_worker.py \
-  --endpoint http://127.0.0.1:8210 --max-horizon 30 --timeout 120
+  --endpoint http://127.0.0.1:8210 --max-horizon 15 --timeout 120
 ```
 
 For Local Policy launch configurations, copy
