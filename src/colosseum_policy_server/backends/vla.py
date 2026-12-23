@@ -16,6 +16,15 @@ def load_model_adapter(name, options):
     if name in {'molmoact2_so101', 'pi05_so101', 'groot_so101', 'g05_so101', 'lingbot_so101'}:
         from ..model_adapters.so101_vla import SO101VLAAdapter
         return SO101VLAAdapter(options)
+    if name == 'flux_3_action':
+        from ..model_adapters.flux_3_action import FluxActionAdapter
+        return FluxActionAdapter(options)
+    if name == 'g05_site':
+        from ..model_adapters.franka_g05 import FrankaG05Adapter
+        return FrankaG05Adapter(options)
+    if name == 'lingbot_vla_v2':
+        from ..model_adapters.franka_lingbot import FrankaLingBotAdapter
+        return FrankaLingBotAdapter(options)
     if name in _ADAPTERS:
         return FrankaVLAAdapter(options)
     entries = metadata.entry_points()
@@ -50,6 +59,10 @@ class VLABackend:
         if self.active is None or model != self.model:
             raise RuntimeError('VLA model session is not prepared')
         return await self.active.infer(model, observation)
+
+    @property
+    def recording_evidence(self):
+        return getattr(self.active, 'recording_evidence', None)
 
     async def end_session(self):
         active, self.active, self.model = self.active, None, None
