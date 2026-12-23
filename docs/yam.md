@@ -97,7 +97,8 @@ request frequency. Router YAM deployments must use the same contract; existing
 8-D Franka model deployments cannot be reused as-is. This change does not
 register or deploy Router entries.
 
-The Client supplies API keys via its existing `llm_api_keys` configuration.
+The Client supplies API keys via its existing `llm_api_keys` configuration, or
+the Policy Server fetches them from a [key server](key-server.md).
 No model worker/GPU or `inspect-robots-yam` hardware plugin is needed for this
 LLM path: the Colosseum Client owns I2RT and cameras. The Policy Server binds
 Inspect's agent to the YAM action/state description.

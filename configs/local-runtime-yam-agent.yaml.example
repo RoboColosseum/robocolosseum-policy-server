@@ -19,6 +19,12 @@ backend:
       max_llm_calls: 30
       max_speed_frac: 0.1
       log_dir: agent-logs
+# Optional: fetch LLM keys from a central key server instead of the Client (docs/key-server.md).
+# key_server:
+#   url: http://<key-device>:9180
+#   device_id: yam-station-1
+#   secret_file: ~/.config/colosseum/key.secret  # chmod 600
+#   timeout_s: 10
 models:
   # URLs, model identifiers and revisions must match the Router registration.
   # Matches the registered YAM relay deployments; Client keys must be relay keys.

@@ -24,6 +24,12 @@ backend:
       log_dir: agent-logs
     vla:
       http_timeout_seconds: 120
+# Optional: fetch LLM keys from a central key server instead of the Client (docs/key-server.md).
+# key_server:
+#   url: http://<key-device>:9180
+#   device_id: yam-station-1
+#   secret_file: ~/.config/colosseum/key.secret  # chmod 600
+#   timeout_s: 10
 models:
   # URLs, model identifiers and revisions must match the Router registration
   # AND the local snapshots. Launchers need absolute paths; the worker runs

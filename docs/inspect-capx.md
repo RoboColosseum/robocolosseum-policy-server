@@ -145,7 +145,7 @@ a value set in the shared `llm` mapping applies to both backends. Set them in
 the `capx` mapping only to give CaP-X a different budget on purpose.
 
 Every provider, Claude included, uses the API key that the Client sends
-(`llm_api_keys`), through `llm_endpoint` (`router` or `official`). CaP-X does
+(`llm_api_keys`) or the one from the [key server](key-server.md), through `llm_endpoint` (`router` or `official`). CaP-X does
 not accept account logins. The wire format defaults to Responses for OpenAI
 and Chat Completions for xAI and Anthropic. Set `capx_wire` to override it.
 

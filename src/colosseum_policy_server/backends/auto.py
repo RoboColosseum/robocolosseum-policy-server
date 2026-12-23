@@ -31,6 +31,10 @@ class AutoBackend:
             self.active = VLABackend({**shared, **self.options.get('vla', {})})
             await self.active.start_session(model, request)
 
+    def attach_usage(self, meter):
+        attach = getattr(self.active, 'attach_usage', None)
+        return attach(meter) if attach is not None else False
+
     async def infer(self, model, observation):
         if self.active is None:
             raise RuntimeError('Model session is not prepared')

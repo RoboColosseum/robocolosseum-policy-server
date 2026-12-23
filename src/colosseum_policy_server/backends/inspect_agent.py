@@ -313,6 +313,9 @@ class InspectAgentBackend:
                 kwargs["transport"].close()
             raise
 
+    def attach_usage(self, meter):
+        return meter.attach(getattr(self.agent, "_client", None))
+
     @staticmethod
     def _vector(settings, name, size):
         value = np.asarray(settings.get(name), dtype=np.float64)

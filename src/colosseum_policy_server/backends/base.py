@@ -17,6 +17,9 @@ class PolicyBackend(Protocol):
 
     end_session also runs after partial startup, errors, and cancellation.
     Stateless backends need only infer().
+
+    An LLM backend may define attach_usage(meter), called after start_session
+    when a key server is configured, to report the trial's token usage.
     """
     async def infer(self, model: "LocalModel", observation: pb.Observation) -> np.ndarray:
         """Return finite (horizon, action_dim) actions in the configured action space."""

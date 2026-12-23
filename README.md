@@ -153,6 +153,8 @@ See [inference architecture](docs/inference-architecture.md) for robot/model
 compatibility and mixed VLA/LLM setup. See
 [Inspect Agent setup](docs/inspect-agent.md) for provider configuration,
 existing Router registration, and holding position after an agent stop request.
+To keep LLM API keys on one central device instead of every workstation, see
+[key server](docs/key-server.md).
 
 On SO-101 and bimanual YAM, models named `<llm>-capx` (Router: `claude-opus-5-5-capx`,
 `gpt-6-astra-capx`, `grok-4.7-capx`) instead run Inspect Robots' CaP-X code-as-policy,

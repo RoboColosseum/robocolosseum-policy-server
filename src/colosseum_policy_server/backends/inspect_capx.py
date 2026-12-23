@@ -361,6 +361,9 @@ class InspectCapxBackend:
             from inspect_robots_capx import CapxPolicy as factory
         self.policy = factory(**kwargs)
 
+    def attach_usage(self, meter):
+        return meter.attach(getattr(self.policy, "_client", None))
+
     @staticmethod
     def _sam3_command(settings, url):
         """Validate capx.sam3_launcher, the SAM3 server command for each session."""
