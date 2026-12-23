@@ -225,3 +225,50 @@ def test_streamed_replies_stay_readable():
         with http.stream('POST', 'https://relay.example/v1/chat/completions') as response:
             assert list(response.iter_lines()) == ['data: 1', 'data: 2']
     assert seen == [(429, None)]
+
+
+def reported(*answers):
+    httpx = pytest.importorskip('httpx')
+    seen = []
+    meter = UsageMeter(lambda status, reply: seen.append(reply))
+    for status, body in answers:
+        meter._record(httpx.Response(status, json=body))
+    return seen
+
+
+def google(message):
+    return 429, [{'error': {'code': 429, 'status': 'RESOURCE_EXHAUSTED', 'message': message}}]
+
+
+def anthropic(message):
+    return 400, {'type': 'error', 'error': {'type': 'invalid_request_error', 'message': message}}
+
+
+def xai(message):
+    return 429, {'code': 'exhausted', 'error': message}
+
+
+@pytest.mark.parametrize('provider, harmless, empty', [
+    (google, 'Quota exceeded, retry later', 'Your prepayment credits are depleted.'),
+    (anthropic, 'messages: text content blocks must be non-empty', 'Your credit balance is too low to access the API.'),
+    (xai, 'Too many requests', 'Your team has used all available credits')])
+def test_an_empty_account_is_reported_after_a_harmless_error_with_the_same_code(provider, harmless, empty):
+    answers = [provider(harmless), provider(harmless), provider(empty), provider(empty)]
+    assert reported(*answers) == [answers[0][1], answers[2][1]]
+
+
+@pytest.mark.parametrize('provider', [google, anthropic, xai])
+def test_numbers_and_request_ids_do_not_make_a_refusal_new(provider):
+    answers = [provider(f'Rate limit reached: used {n}00, retry in {n}.5s (request req_{n}abc{n}).')
+               for n in range(1, 30)]
+    answers.append(provider('rate LIMIT  reached: used 7, retry in 1s (request req_0).'))
+    assert reported(*answers) == [answers[0][1]]
+
+
+def test_only_the_start_of_a_message_is_compared_and_odd_messages_are_accepted():
+    same = 'word ' * 60
+    assert len(reported(xai(same + 'one'), xai(same + 'two'))) == 1
+    odd = [{'error': {'code': 'a', 'message': value}} for value in (None, 7, ['x'], {})]
+    assert reported(*((429, body) for body in odd)) == odd[:1]
+    assert len(reported((429, {'message': 'one'}), (429, {'message': 'two'}))) == 2
+    assert len(reported(*(xai('unique ' + chr(97 + n) * 5) for n in range(20)))) == 10

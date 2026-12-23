@@ -54,22 +54,38 @@ def normalize(path: str, usage: Any) -> dict[str, int] | None:
 
 
 def _error_kind(reply: Any) -> tuple:
-    """The provider's own error code, type and status, wherever it puts them."""
+    """The provider's error code, type, status and message, to tell refusals apart. Never log it.
+
+    The message matters: Gemini uses one code for a rate limit and for used-up credit, and Anthropic
+    one type for a bad request and a low balance.
+    """
     if isinstance(reply, list) and reply:  # Gemini's OpenAI-compatible API wraps the error in a list
         reply = reply[0]
-    if isinstance(reply, Mapping) and isinstance(reply.get('error'), Mapping):
-        reply = reply['error']
     if not isinstance(reply, Mapping):
         return ()
-    return tuple(value if isinstance(value, (str, int)) else None
-                 for value in (reply.get('code'), reply.get('type'), reply.get('status')))
+    error = reply.get('error')
+    if isinstance(error, Mapping):
+        reply, message = error, error.get('message')
+    else:  # xAI sends the message itself as `error`
+        message = error if isinstance(error, str) else reply.get('message')
+    return (*(value if isinstance(value, (str, int)) else None
+              for value in (reply.get('code'), reply.get('type'), reply.get('status'))),
+            _message_kind(message))
+
+
+def _message_kind(message: Any) -> str:
+    """The message without words that hold digits (limits, waiting times, request IDs)."""
+    if not isinstance(message, str):
+        return ''
+    return ' '.join(word for word in message.lower().split()
+                    if not any(char.isdigit() for char in word))[:200]
 
 
 class UsageMeter:
     """Totals for one trial. Attach it to the session's LLM client before the first call.
 
-    `on_refused(status, reply)` is called from the model call's thread, once for each status and
-    provider error code, with the parsed JSON reply or None. It must return at once.
+    `on_refused(status, reply)` is called from the model call's thread, once for each status,
+    provider error code and message, with the parsed JSON reply or None. It must return at once.
     """
 
     def __init__(self, on_refused: Callable[[int, Any], None] | None = None) -> None:

@@ -107,7 +107,9 @@ reply, the last four characters of the key, and the provider, model, run ID and 
 left out if it is not JSON or would make the message larger than 16 KB.
 
 - Reports are sent in the background and do not change the model call, its retries or the trial.
-- Each status and provider error code is reported once per trial, with at most ten reports.
+- The same refusal is reported once per trial, with at most ten reports. Refusals are the same when the
+  status, the provider's error code and the message match, ignoring words with digits such as waiting
+  times and request IDs. An empty account is therefore reported even after a rate limit with the same code.
 - The terminal shows `failure_reported`, or one `failure_report_failed` line. A key server that does not
   support these reports yet gives `failure_report_failed` with `bad_reply`; the trial is unaffected.
   Neither line contains the provider's reply or any part of the key.
