@@ -416,7 +416,10 @@ def test_yam_runtime_delta_reorder_history_reset_and_gripper_clipping(sagevla_as
     assert np.all(clipped_out["actions"][:, [6, 13]] == 1.0)
     assert np.all(clipped_out["raw_actions"][:, [6, 13]] > 1.4)
     assert "left_gripper clipped" in caplog.text
-    assert "without control_step" in caplog.text
+    worker.infer(
+        {"top_cam": blank, "left_cam": blank, "right_cam": blank, "state": state, "instruction": "pick"}
+    )
+    assert caplog.text.count("without control_step") == 1
 
 
 def test_pretrained_base_defaults_to_text_reasoning_and_tracks_memory(sagevla_assets, monkeypatch):

@@ -478,6 +478,7 @@ class SageVLAA2Runtime:
         )
         self._last_control_step: int | None = None
         self._language_state: dict[str, str | None] = {"subtask": None, "memory": None}
+        self._warned_missing_control_step = False
         self._warming_up = True
         try:
             self._warmup()
@@ -488,6 +489,7 @@ class SageVLAA2Runtime:
         self._history.clear()
         self._last_control_step = None
         self._language_state = {"subtask": None, "memory": None}
+        self._warned_missing_control_step = False
         self.policy.reset()
 
     def _warmup(self) -> None:
@@ -673,7 +675,13 @@ class SageVLAA2Runtime:
         control_step = payload.get("control_step")
         if control_step is not None and (type(control_step) is not int or control_step < 0):
             raise ValueError("control_step must be a nonnegative integer")
-        if control_step is None and self.use_history and not self._warming_up:
+        if (
+            control_step is None
+            and self.use_history
+            and not self._warming_up
+            and not self._warned_missing_control_step
+        ):
+            self._warned_missing_control_step = True
             log.warning(
                 "SageVLA-A2 %s received /act without control_step while episode history is enabled; "
                 "running without visual history or episode reset",
