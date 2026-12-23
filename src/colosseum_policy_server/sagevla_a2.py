@@ -590,7 +590,7 @@ class SageVLAA2Runtime:
                 for row in np.flatnonzero(outside):
                     original = float(values[row])
                     clipped = float(np.clip(original, low, high))
-                    log.warning(
+                    log.debug(
                         "SageVLA-A2 %s %s clipped: action_index=%d target=%.9g clipped=%.9g",
                         self.spec.robot_type,
                         label,

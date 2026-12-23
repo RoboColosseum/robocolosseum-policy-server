@@ -410,9 +410,10 @@ def test_yam_runtime_delta_reorder_history_reset_and_gripper_clipping(sagevla_as
 
     # Out-of-bounds gripper output is clipped in actions while raw_actions stays unclipped
     worker._sample_normalized_chunk = lambda mi, steps: (np.full((50, 32), 1.5, dtype=np.float32), None)
-    clipped_out = worker.infer(
-        {"top_cam": blank, "left_cam": blank, "right_cam": blank, "state": state, "instruction": "pick"}
-    )
+    with caplog.at_level("DEBUG", logger="colosseum_policy_server.sagevla_a2"):
+        clipped_out = worker.infer(
+            {"top_cam": blank, "left_cam": blank, "right_cam": blank, "state": state, "instruction": "pick"}
+        )
     assert np.all(clipped_out["actions"][:, [6, 13]] == 1.0)
     assert np.all(clipped_out["raw_actions"][:, [6, 13]] > 1.4)
     assert "left_gripper clipped" in caplog.text
