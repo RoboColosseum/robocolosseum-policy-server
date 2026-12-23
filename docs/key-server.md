@@ -3,7 +3,8 @@
 By default the Client sends the LLM provider key with each trial
 ([Client-owned API keys](inspect-agent.md#client-owned-api-keys-byok)). With a key server, the
 Policy Server fetches the key from one central device at the start of each LLM trial instead, so
-workstations do not store provider keys. When the trial ends it reports the trial's token totals.
+workstations do not store provider keys. When the trial ends it reports the trial's token totals. If
+the provider refuses a model call, it tells the key server at once.
 
 ## Set up a workstation
 
@@ -94,8 +95,26 @@ without usage is not counted, and a trial with no counted reply sends no report.
 
 The report is sent in the background after the trial, with up to three attempts. It cannot fail or
 delay a trial. If all attempts fail, the terminal shows `usage_report_failed` with the counts, and
-they are missing from the key server's history. Reports still waiting when the server is stopped get
-three seconds. A trial cut off by a crash or a power loss is not reported.
+they are missing from the key server's history. Usage and refused-call reports still waiting when the
+server is stopped get three seconds. A trial cut off by a crash or a power loss is not reported.
+
+## Refused model calls
+
+When the provider answers a model call with 400, 401, 402, 403 or 429, the Policy Server reports it to
+the key server straight away, so that an expired key or an empty account is noticed during the trial.
+The key server decides whether the key is to blame. The report holds the status, the provider's error
+reply, the last four characters of the key, and the provider, model, run ID and host name. The reply is
+left out if it is not JSON or would make the message larger than 16 KB.
+
+- Reports are sent in the background and do not change the model call, its retries or the trial.
+- Each status and provider error code is reported once per trial, with at most ten reports.
+- The terminal shows `failure_reported`, or one `failure_report_failed` line. A key server that does not
+  support these reports yet gives `failure_report_failed` with `bad_reply`; the trial is unaffected.
+  Neither line contains the provider's reply or any part of the key.
+  Separately, as without a key server, a model call that fails for good prints the agent's error, which
+  quotes the provider's reply. Some providers include a masked form of the key in it.
+- This covers the agent and CaP-X over HTTP. **Gemini through the Antigravity CLI is not covered:** `agy`
+  makes the HTTP calls itself and gives no HTTP status. Claude Code logins do not use a central key.
 
 ## Security
 

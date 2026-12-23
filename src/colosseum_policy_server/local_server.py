@@ -28,7 +28,7 @@ async def run(config: RuntimeConfig) -> None:
             finally:
                 await runtime.supervisor.stop()
     finally:
-        await runtime.finish_usage_reports()
+        await runtime.finish_reports()
 
 
 def configured_runtime(path: str, robot: str | None = None) -> RuntimeConfig:

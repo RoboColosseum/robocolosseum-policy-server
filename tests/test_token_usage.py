@@ -132,12 +132,96 @@ def test_capx_policy_client_is_watched():
     httpx = pytest.importorskip('httpx')
     capx = pytest.importorskip('inspect_robots_capx')
     from colosseum_policy_server.backends.inspect_capx import InspectCapxBackend
-    backend, meter = InspectCapxBackend({}), UsageMeter()
+    seen, status = [], 200
+    backend, meter = InspectCapxBackend({}), UsageMeter(lambda code, reply: seen.append(code))
     assert backend.attach_usage(meter) is False
     backend.policy = capx.CapxPolicy(
         model='grok-test', wire='chat', base_url='https://relay.example/v1', api_key_env='XAI_API_KEY',
-        env={'XAI_API_KEY': 'made-up'}, transport=httpx.MockTransport(lambda request: httpx.Response(200, json=CHAT)))
+        env={'XAI_API_KEY': 'made-up'}, transport=httpx.MockTransport(lambda request: httpx.Response(status, json=CHAT)))
     assert backend.attach_usage(meter)
     backend.policy._client.complete([{'role': 'user', 'content': 'hello'}], [])
+    status = 402
+    with pytest.raises(RuntimeError):
+        backend.policy._client.complete([{'role': 'user', 'content': 'hello'}], [])
     backend.policy.close()
-    assert meter.totals == dict(calls=1, **counts(36, 20, 64))
+    assert meter.totals == dict(calls=1, **counts(36, 20, 64)) and seen == [402]
+
+
+def refusing(replies, kind='chat', **options):
+    """A real pinned client whose provider gives these replies, and what the meter reported."""
+    httpx = pytest.importorskip('httpx')
+    llm = pytest.importorskip('inspect_robots_agent._llm')
+    from inspect_robots_agent._anthropic import AnthropicClient
+    from inspect_robots_agent._responses import ResponsesClient
+    factory = {'responses': ResponsesClient, 'messages': AnthropicClient}.get(kind, llm.ChatClient)
+    client = factory(llm.Provider(base_url='https://relay.example/v1', api_key='made-up', model='test'),
+                     backoff_s=0, transport=httpx.MockTransport(lambda request: replies.pop(0)), **options)
+    seen = []
+    meter = UsageMeter(lambda status, reply: seen.append((status, reply)))
+    assert meter.attach(client)
+    return httpx, client, meter, seen
+
+
+@pytest.mark.parametrize('kind, answer', [('chat', CHAT), ('responses', RESPONSES), ('messages', MESSAGES)])
+def test_refusals_are_reported_once_and_retries_go_on(kind, answer):
+    replies = []
+    httpx, client, meter, seen = refusing(replies, kind)
+    limited = {'error': {'type': 'rate_limit_error', 'code': 'slow_down', 'message': 'a'}}
+    replies += [httpx.Response(429, json=limited), httpx.Response(429, json=limited), httpx.Response(200, json=answer)]
+    client.complete([{'role': 'user', 'content': 'hello'}], [])
+    assert replies == [] and seen == [(429, limited)] and meter.totals['calls'] == 1
+    denied = {'error': {'type': 'authentication_error', 'message': 'expired'}}
+    replies.append(httpx.Response(401, json=denied))
+    with pytest.raises(RuntimeError, match='expired'):  # the client still reads the body
+        client.complete([{'role': 'user', 'content': 'hello'}], [])
+    assert seen[1:] == [(401, denied)]
+
+
+def test_which_refusals_are_reported():
+    httpx = pytest.importorskip('httpx')
+    seen = []
+    meter = UsageMeter(lambda status, reply: seen.append((status, reply)))
+
+    def send(status, **body):
+        meter._record(httpx.Response(status, **body))
+    for status in (400, 401, 402, 403, 404, 429, 500, 529):
+        send(status, text='<html>')
+    assert seen == [(status, None) for status in (400, 401, 402, 403, 429)]
+    seen.clear()
+    quota, rate = ({'error': {'code': code}} for code in ('insufficient_quota', 'rate_limit_exceeded'))
+    gemini = [{'error': {'code': 429, 'status': 'RESOURCE_EXHAUSTED'}}]
+    xai = {'code': 'no-credit', 'error': 'text'}
+    for body in (quota, rate, quota, gemini, gemini, xai):
+        send(429, json=body)
+    assert [reply for _, reply in seen] == [quota, rate, gemini, xai]
+    for number in range(50):
+        send(429, json={'error': {'code': f'unique-{number}'}})
+    assert len(seen) < 10
+
+
+def test_a_failing_report_does_not_reach_the_model_call():
+    httpx = pytest.importorskip('httpx')
+    UsageMeter(lambda status, reply: 1 / 0)._record(httpx.Response(401, json={}))
+    UsageMeter()._record(httpx.Response(401, json={}))
+
+
+def test_streamed_replies_stay_readable():
+    httpx = pytest.importorskip('httpx')
+    pulled = []
+
+    class Stream(httpx.SyncByteStream):
+        def __iter__(self):
+            for part in (b'data: 1\n', b'data: 2\n'):
+                pulled.append(part)
+                yield part
+    replies = [httpx.Response(200, headers={'content-type': 'text/event-stream'}, stream=Stream()),
+               httpx.Response(429, stream=Stream())]
+    seen = []
+    with httpx.Client(transport=httpx.MockTransport(lambda request: replies.pop(0))) as http:
+        assert UsageMeter(lambda *args: seen.append(args)).attach(SimpleNamespace(_http=http))
+        with http.stream('POST', 'https://relay.example/v1/chat/completions') as response:
+            assert pulled == []  # not held back by the hook
+            assert list(response.iter_lines()) == ['data: 1', 'data: 2']
+        with http.stream('POST', 'https://relay.example/v1/chat/completions') as response:
+            assert list(response.iter_lines()) == ['data: 1', 'data: 2']
+    assert seen == [(429, None)]
