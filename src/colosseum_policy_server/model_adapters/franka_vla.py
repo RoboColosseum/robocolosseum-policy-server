@@ -7,16 +7,15 @@ the documented wire format expected by separately installed model services.
 from __future__ import annotations
 
 import asyncio
-import json
 from dataclasses import dataclass
 from typing import Any, Mapping
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
 import numpy as np
 
 from .. import colosseum_pb2 as pb
 from ..backends.base import LocalModel
+from .act_http import post_act
 from .observation import _rgb, _state
 from ..numpy_wire import _json_array, _json_decode, _msgpack_default, _msgpack_object, _groot_default
 
@@ -131,18 +130,7 @@ class FrankaVLAAdapter:
             "state": _json_array(np.concatenate((source.joints, source.gripper))),
             "num_steps": int(model.backend_options.get("num_steps", 10)),
         }
-        request = Request(f"{model.endpoint.rstrip('/')}/act", data=json.dumps(payload, separators=(",", ":")).encode(), headers={"Content-Type": "application/json"}, method="POST")
-        try:
-            with urlopen(request, timeout=self.http_timeout) as response:
-                raw = json.loads(response.read().decode("utf-8"))
-        except HTTPError as exc:
-            raise ValueError(f"model service returned HTTP {exc.code}") from exc
-        except (URLError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError("model service returned an invalid response") from exc
-        if isinstance(raw, Mapping) and "error" in raw:
-            raise ValueError("model service reported an inference error")
-        if not isinstance(raw, Mapping) or "actions" not in raw:
-            raise ValueError("model service response is missing actions")
+        raw = post_act(model.endpoint, payload, self.http_timeout, urlopen)
         return _finite_matrix(_json_decode(raw["actions"]), model.action_dim)
 
     async def _websocket(self, endpoint: str, payload: Mapping[str, Any]) -> tuple[Mapping[str, Any], Mapping[str, Any]]:

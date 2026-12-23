@@ -23,7 +23,7 @@ import yaml
 from . import colosseum_pb2 as pb
 from .local_protocol import decode_control, encode_control
 from .backends import LocalModel, PolicyBackend
-from .backends.base import PolicyStopped
+from .backends.base import INFERENCE_CALL, InferenceCall, ModelServiceError, PolicyStopped
 from .key_client import KeyServerConfig, KeyServerError, fetch_key, key_provider, report_failure, report_usage
 from .token_usage import UsageMeter
 
@@ -146,12 +146,13 @@ class LocalPolicyRuntime:
 
     @staticmethod
     def _progress(event, run_id, model, **details):
-        print(json.dumps(dict(event=event, run_id=run_id, model=model.name,
+        print(json.dumps(dict(time=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), event=event, run_id=run_id, model=model.name,
                               **details)), flush=True)
 
     async def _infer_with_progress(self, run_id, model, observation, deadline_ms):
         started = time.monotonic()
-        details = dict(step=observation.control_step, deadline_ms=deadline_ms)
+        call = InferenceCall.start(run_id, observation.control_step, deadline_ms / 1000)
+        details = dict(step=observation.control_step, deadline_ms=deadline_ms, request_id=call.request_id)
         self._progress('inference_start', run_id, model, **details)
 
         async def heartbeat():
@@ -161,18 +162,21 @@ class LocalPolicyRuntime:
                                elapsed_s=round(time.monotonic() - started, 2))
 
         reporter = asyncio.create_task(heartbeat())
+        token = INFERENCE_CALL.set(call)
         try:
             result = await asyncio.wait_for(self.backend.infer(model, observation), deadline_ms / 1000)
         except BaseException as exc:
             self._progress('inference_failed', run_id, model, **details,
                            elapsed_s=round(time.monotonic() - started, 2),
-                           error_type=type(exc).__name__)
+                           error_type=type(exc).__name__,
+                           **(dict(code=exc.code, reason=str(exc)) if isinstance(exc, ModelServiceError) else {}))
             raise
         else:
             self._progress('inference_returned', run_id, model, **details,
                            elapsed_s=round(time.monotonic() - started, 2))
             return result
         finally:
+            INFERENCE_CALL.reset(token)
             reporter.cancel()
             try:
                 await reporter
@@ -384,12 +388,27 @@ class LocalPolicyRuntime:
                                elapsed_s=round(time.monotonic() - started, 2))
                 await self._error(ws, run_id, 'INVALID_REQUEST', reason)
                 return
-            try: actions = np.asarray(await self._infer_with_progress(run_id, model, observation, frame.deadline_ms), dtype=np.float32)
-            except asyncio.TimeoutError: await self._error(ws, run_id, "INFERENCE_TIMEOUT", "Local inference exceeded its deadline"); return
+            try:
+                actions = np.asarray(await self._infer_with_progress(run_id, model, observation, frame.deadline_ms), dtype=np.float32)
+            except asyncio.TimeoutError:
+                await self._error(ws, run_id, "INFERENCE_TIMEOUT", f"No actions within the {frame.deadline_ms / 1000:g}s deadline")
+                return
+            except ModelServiceError as exc:
+                print(traceback.format_exc(), flush=True)
+                await self._error(ws, run_id, exc.code, exc.message)
+                return
             except PolicyStopped as exc:
                 await self._error(ws, run_id, "POLICY_STOPPED", f"Agent requested {exc.reason}; operator scoring is required")
                 return
-            except Exception: print(traceback.format_exc(), flush=True); await self._error(ws, run_id, "INFERENCE_FAILED", "Local inference failed"); return
+            except Exception as exc:
+                print(traceback.format_exc(), flush=True)
+                if type(exc).__name__ == 'DreamSessionExpired':
+                    await self._error(ws, run_id, 'INFERENCE_SESSION_EXPIRED',
+                                      'Dream model session expired server-side; recovery retry failed. Restart the trial.')
+                else:
+                    await self._error(ws, run_id, 'INFERENCE_FAILED',
+                                      f'The policy server hit an unexpected {type(exc).__name__}; see its log')
+                return
             internal_dim = getattr(self.backend, "internal_action_dim", None) or model.action_dim
             if actions.ndim != 2 or not 1 <= actions.shape[0] <= model.max_horizon or actions.shape[1] != internal_dim or not np.isfinite(actions).all(): await self._error(ws, run_id, "INVALID_REQUEST", "Backend returned an invalid action array"); return
             plan = pb.ActionPlan(request_sequence=sequence, plan_id=sequence, start_step=observation.control_step, valid_until_step=observation.control_step + len(actions) - 1, control_hz=model.control_hz, actions=pb.Tensor(shape=actions.shape, dtype=pb.FLOAT32, data=actions.tobytes()))
