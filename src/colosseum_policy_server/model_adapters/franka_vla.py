@@ -57,6 +57,7 @@ class FrankaVLAAdapter:
         if self.external_sensor == self.wrist_sensor:
             raise ValueError("external_sensor and wrist_sensor must differ")
         self.http_timeout = _positive_float(options.get("http_timeout_seconds", 30), "http_timeout_seconds")
+        self.recording_evidence: dict[str, Any] | None = None
 
     def validate(self, model: LocalModel) -> None:
         adapter = model.backend_options.get("adapter")
@@ -68,17 +69,30 @@ class FrankaVLAAdapter:
             raise ValueError("model action space does not match the selected adapter")
 
     async def infer(self, model: LocalModel, observation: pb.Observation) -> np.ndarray:
+        self.recording_evidence = None
         self.validate(model)
         adapter = model.backend_options["adapter"]
         source = self._observation(observation, require_cartesian=adapter in {"groot_n17", "lap_3b"})
         if adapter == "molmoact2":
-            return await asyncio.to_thread(self._molmo, model, source)
+            actions, raw = await asyncio.to_thread(self._molmo, model, source)
+            self.recording_evidence = build_franka_evidence(
+                adapter, observation.control_step, actions, raw=raw)
+            return actions
+        greeting: Mapping[str, Any] = {}
         payload = self._payload(adapter, source)
         if adapter == "groot_n17":
             raw = await asyncio.to_thread(self._groot, model.endpoint, payload)
         else:
-            _, raw = await self._websocket(model.endpoint, payload)
-        return self._actions(adapter, raw, source, model.action_dim)
+            if adapter == "pi05_lerobot" and getattr(self._websocket, "__func__", None) is FrankaVLAAdapter._websocket:
+                from ..pi05_contract import validate_server_metadata
+                greeting, raw = await self._websocket(
+                    model.endpoint, payload, validate_metadata=validate_server_metadata)
+            else:
+                greeting, raw = await self._websocket(model.endpoint, payload)
+        actions = self._actions(adapter, raw, source, model.action_dim)
+        self.recording_evidence = build_franka_evidence(
+            adapter, observation.control_step, actions, raw=raw, greeting=greeting)
+        return actions
 
     def _observation(self, observation: pb.Observation, *, require_cartesian: bool) -> DroidObservation:
         if not observation.instruction.strip():
@@ -123,7 +137,7 @@ class FrankaVLAAdapter:
             "prompt": source.instruction,
         }
 
-    def _molmo(self, model: LocalModel, source: DroidObservation) -> np.ndarray:
+    def _molmo(self, model: LocalModel, source: DroidObservation) -> tuple[np.ndarray, dict[str, Any]]:
         payload = {
             "external_cam": _json_array(source.external),
             "wrist_cam": _json_array(source.wrist),
@@ -143,9 +157,18 @@ class FrankaVLAAdapter:
             raise ValueError("model service reported an inference error")
         if not isinstance(raw, Mapping) or "actions" not in raw:
             raise ValueError("model service response is missing actions")
-        return _finite_matrix(_json_decode(raw["actions"]), model.action_dim)
+        decoded_actions = _json_decode(raw["actions"])
+        recorded: dict[str, Any] = {"actions": decoded_actions}
+        try:
+            if "native_actions" in raw:
+                recorded["native_actions"] = _json_decode(raw["native_actions"])
+        except Exception:
+            pass  # Bad optional recorder data must not discard usable actions.
+        return _finite_matrix(decoded_actions, model.action_dim), recorded
 
-    async def _websocket(self, endpoint: str, payload: Mapping[str, Any]) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+    async def _websocket(
+        self, endpoint: str, payload: Mapping[str, Any], *, validate_metadata=None
+    ) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
         try:
             import msgpack
             import websockets
@@ -157,6 +180,8 @@ class FrankaVLAAdapter:
             return msgpack.unpackb(value, object_hook=_msgpack_object, raw=False, strict_map_key=False)
         async with websockets.connect(endpoint, compression=None, max_size=None, open_timeout=30, close_timeout=5) as socket:
             greeting = unpack(await asyncio.wait_for(socket.recv(), 30))
+            if validate_metadata is not None:
+                validate_metadata(greeting)
             await socket.send(pack(dict(payload)))
             response = unpack(await asyncio.wait_for(socket.recv(), 240))
         if not isinstance(greeting, Mapping) or not isinstance(response, Mapping):
@@ -184,13 +209,19 @@ class FrankaVLAAdapter:
             context.term()
         if isinstance(raw, Mapping) and "error" in raw:
             raise ValueError("model service reported an inference error")
+        info: Any = {}
         if isinstance(raw, Mapping) and "action" in raw:
+            info = raw.get("info", {})
             raw = raw["action"]
         elif isinstance(raw, (list, tuple)) and raw:
+            info = raw[1] if len(raw) > 1 else {}
             raw = raw[0]
         if not isinstance(raw, Mapping):
             raise ValueError("GR00T response is missing an action mapping")
-        return dict(raw)
+        result = dict(raw)
+        if isinstance(info, Mapping) and "native_actions" in info:
+            result["native_actions"] = info["native_actions"]
+        return result
 
     def _actions(self, adapter: str, raw: Mapping[str, Any], source: DroidObservation, action_dim: int) -> np.ndarray:
         if "error" in raw:
@@ -267,3 +298,102 @@ def _lap_absolute(actions: np.ndarray, cartesian: np.ndarray) -> np.ndarray:
     result[:, 3:6] = (Rotation.from_euler("xyz", cartesian[3:]) * Rotation.from_euler("xyz", actions[:, 3:6])).as_euler("xyz")
     result[:, 6] = 1.0 - result[:, 6]
     return result
+
+
+_CHECKPOINT_METADATA_KEYS = (
+    "checkpoint",
+    "revision",
+    "model_source",
+    "weights_sha256",
+    "stats_sha256",
+    "runtime_profile",
+    "native_control_hz",
+    "native_horizon",
+    "temporal_stride",
+    "mapping_indices",
+    "conversion",
+)
+
+
+def checkpoint_metadata(greeting: Mapping[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(greeting, Mapping):
+        return {}
+    return {key: greeting[key] for key in _CHECKPOINT_METADATA_KEYS if key in greeting}
+
+
+def _collect_numeric_outputs(response: Mapping[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(response, Mapping):
+        return {}
+    result: dict[str, Any] = {}
+
+    def visit(value: Any, name: str) -> None:
+        if isinstance(value, Mapping):
+            for key, child in value.items():
+                visit(child, f"{name}.{key}")
+            return
+        try:
+            array = np.asarray(value)
+        except (TypeError, ValueError):
+            return
+        if array.dtype.kind not in "fiu" or not array.size or array.ndim > 4:
+            return
+        if not np.isfinite(array).all():
+            raise ValueError("Non-finite raw policy output: " + name)
+        result[name] = array.tolist()
+
+    for key in (
+        "actions",
+        "action",
+        "joint_position",
+        "gripper_position",
+        "raw_actions_15x32",
+        "native_actions",
+        "pre_safety_actions",
+    ):
+        if key in response:
+            prefix = "native." if key in ("raw_actions_15x32", "native_actions") else "service."
+            visit(response[key], prefix + key)
+    return result
+
+
+def build_franka_evidence(
+    adapter: str,
+    control_step: int,
+    actions: np.ndarray,
+    *,
+    raw: Mapping[str, Any] | None = None,
+    greeting: Mapping[str, Any] | None = None,
+    extra_metadata: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Build JSON-serializable Franka recording evidence; never fail executable control."""
+    try:
+        metadata = checkpoint_metadata(greeting)
+        if extra_metadata:
+            metadata.update(extra_metadata)
+        outputs = _collect_numeric_outputs(raw)
+        block_id = str(control_step)
+        evidence: dict[str, Any] = {
+            "version": 1,
+            "source": "franka_vla",
+            "adapter": adapter,
+            "blocks": [
+                {
+                    "id": block_id,
+                    "values": np.asarray(actions, dtype=np.float64).tolist(),
+                    "source": "model_output_before_action_safety_clipping",
+                }
+            ],
+            "execution": {
+                "kind": "prefix",
+                "source_block": block_id,
+                "rows": list(range(len(actions))),
+            },
+        }
+        if outputs:
+            evidence["policy_outputs"] = outputs
+        if metadata:
+            evidence["checkpoint_metadata"] = metadata
+        json.dumps(evidence, allow_nan=False)
+        return evidence
+    except Exception:
+        return None
