@@ -1,0 +1,80 @@
+# Replace all /path/to placeholders. Each launcher points to colosseum-policy-model
+# inside a dedicated SageVLA-A2 GPU environment; see docs/sagevla-a2.md.
+host: 127.0.0.1
+port: 8000
+log_dir: local-policy-logs
+start_timeout_seconds: 600
+backend:
+  name: vla
+  options:
+    http_timeout_seconds: 120
+models:
+  # Pretrained zero-shot foundation checkpoint (uses ABC-130k dual_arm_6dof stats + text reasoning).
+  # Note: text reasoning takes ~2.4-2.6 s per 0.5 s chunk on YAM; use sagevla-a2-ft-yam (~0.25 s/chunk)
+  # for real-time arena evaluation, or pass --sagevla-reasoning-mode none for ~0.25 s/chunk without text reasoning.
+  - name: sagevla-a2-base-yam
+    model_type: vla
+    url: https://huggingface.co/InternRobotics/SageVLA-A2-base
+    revision: de8f3625c0e65c2b8a9601bf6b0e59df76b60f7a
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 15
+    endpoint: http://127.0.0.1:8210
+    backend_options:
+      robot_type: yam
+      adapter: sagevla_a2_yam
+      num_steps: 10
+    launcher:
+      - /path/to/sagevla-env/bin/colosseum-policy-model
+      - sagevla_a2
+      - --robot-type
+      - yam
+      - --checkpoint
+      - /path/to/models/SageVLA-A2-base
+      - --source-root
+      - /path/to/SageVLA-A-series
+      - --base-model
+      - /path/to/models/Qwen3.5-4B
+      - --sagevla-embodiment
+      - dual_arm_6dof
+      - --sagevla-reasoning-mode
+      - text
+      - --sagevla-return-steps
+      - "15"
+      - --port
+      - "8210"
+
+  # Multi-embodiment RoboColosseum fine-tuned checkpoint (uses bi_yam_follower stats, action_only)
+  - name: sagevla-a2-ft-yam
+    model_type: vla
+    url: https://huggingface.co/hxma/SageVLA-A2-RoboColosseum
+    revision: fcbb5f21f048d07b17adfa74c7205dced01c7e2c
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 15
+    endpoint: http://127.0.0.1:8211
+    backend_options:
+      robot_type: yam
+      adapter: sagevla_a2_yam
+      num_steps: 10
+    launcher:
+      - /path/to/sagevla-env/bin/colosseum-policy-model
+      - sagevla_a2
+      - --robot-type
+      - yam
+      - --checkpoint
+      - /path/to/models/SageVLA-A2-RoboColosseum
+      - --source-root
+      - /path/to/SageVLA-A-series
+      - --base-model
+      - /path/to/models/Qwen3.5-4B
+      - --sagevla-embodiment
+      - bi_yam_follower
+      - --sagevla-reasoning-mode
+      - none
+      - --sagevla-return-steps
+      - "15"
+      - --port
+      - "8211"

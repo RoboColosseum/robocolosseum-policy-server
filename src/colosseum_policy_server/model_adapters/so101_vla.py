@@ -19,16 +19,21 @@ from urllib.request import Request, urlopen
 import numpy as np
 
 from .observation import _rgb, _state
+from .bounds import check_bounds
 from .franka_vla import _finite_matrix, _nonempty, _positive_float
 from ..numpy_wire import _json_array, _json_decode, _msgpack_default, _msgpack_object
 
-HTTP_ADAPTERS = frozenset({'molmoact2_so101', 'pi05_so101', 'groot_so101', 'lingbot_so101'})
+HTTP_ADAPTERS = frozenset({'molmoact2_so101', 'pi05_so101', 'groot_so101', 'lingbot_so101', 'sagevla_a2_so101'})
 ADAPTERS = HTTP_ADAPTERS | {'g05_so101'}
 # Earlier LeRobot SO100/101 frame: model = sign * current + offset (degrees).
 LEGACY_SIGNS = np.array([1, -1, 1, 1, 1, 1], dtype=np.float32)
 LEGACY_OFFSETS = np.array([0, 90, 90, 0, 0, 0], dtype=np.float32)
 JOINT_FRAMES = {'legacy': (LEGACY_SIGNS, LEGACY_OFFSETS),
                 'current': (np.ones(6, np.float32), np.zeros(6, np.float32))}
+
+
+def _default_joint_frame(adapter):
+    return 'current' if adapter == 'sagevla_a2_so101' else 'legacy'
 
 
 class SO101VLAAdapter:
@@ -52,7 +57,7 @@ class SO101VLAAdapter:
         scheme = ('http://', 'https://') if adapter in HTTP_ADAPTERS else ('ws://',)
         if not model.endpoint.startswith(scheme):
             raise ValueError(f'{adapter} requires a {scheme[0]} endpoint')
-        if model.backend_options.get('joint_frame', 'legacy') not in JOINT_FRAMES:
+        if model.backend_options.get('joint_frame', _default_joint_frame(adapter)) not in JOINT_FRAMES:
             raise ValueError('joint_frame must be legacy or current')
         if adapter == 'g05_so101':
             padded = model.backend_options.get('padded_cameras', ['wrist_left'])
@@ -68,20 +73,41 @@ class SO101VLAAdapter:
             raise ValueError('Duplicate camera sensor IDs')
         external = _rgb(images.get(self.external_sensor), self.external_sensor)
         wrist = _rgb(images.get(self.wrist_sensor), self.wrist_sensor)
-        signs, offsets = JOINT_FRAMES[model.backend_options.get('joint_frame', 'legacy')]
+        adapter = model.backend_options['adapter']
+        signs, offsets = JOINT_FRAMES[model.backend_options.get('joint_frame', _default_joint_frame(adapter))]
         state = signs * np.r_[_state(observation, 'joint_position', (5,)),
                               _state(observation, 'gripper_position', (1,))] + offsets
-        if model.backend_options['adapter'] == 'g05_so101':
+        if adapter == 'g05_so101':
             actions = await self._g05(model, observation.instruction, external, wrist, state)
-        else:
-            payload = dict(external_cam=_json_array(external), wrist_cam=_json_array(wrist),
-                           state=_json_array(state), instruction=observation.instruction,
-                           num_steps=model.backend_options.get('num_steps', 10))
-            actions = await asyncio.to_thread(self._request, model, payload)
+            return ((_finite_matrix(actions, 6)[:model.max_horizon] - offsets) * signs).astype(np.float32)
+        payload = dict(external_cam=_json_array(external), wrist_cam=_json_array(wrist),
+                       state=_json_array(state), instruction=observation.instruction,
+                       num_steps=model.backend_options.get('num_steps', 10))
+        if adapter == 'sagevla_a2_so101':
+            payload['control_step'] = int(observation.control_step)
+        raw = await asyncio.to_thread(self._request_raw, model, payload)
+        actions = ((_finite_matrix(_json_decode(raw['actions']), 6)[:model.max_horizon] - offsets) * signs).astype(
+            np.float32
+        )
+        if adapter == 'sagevla_a2_so101':
+            check_bounds(actions[:, [5]], 0, 100, ('gripper',), 'SO101 action gripper must be in [0, 100]')
+            if 'raw_actions' in raw:
+                try:
+                    original = np.asarray(_json_decode(raw['raw_actions']))
+                    if (original.ndim == 2 and original.shape[1] == 6
+                            and len(actions) <= len(original) <= 4096
+                            and original.dtype in (np.dtype('float32'), np.dtype('float64'))
+                            and np.isfinite(original).all()
+                            and raw.get('raw_action_source') == 'model_output_before_action_safety_clipping'):
+                        converted_raw = ((original - offsets) * signs).astype(original.dtype, copy=False)
+                        return dict(actions=actions, raw_actions=converted_raw,
+                                    raw_action_source=raw['raw_action_source'])
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    return actions
         # Longer model chunks are replanned from a fresh observation after max_horizon steps.
-        return ((_finite_matrix(actions, 6)[:model.max_horizon] - offsets) * signs).astype(np.float32)
+        return actions
 
-    def _request(self, model, payload):
+    def _request_raw(self, model, payload):
         request = Request(model.endpoint.rstrip('/') + '/act',
                           data=json.dumps(payload, separators=(',', ':')).encode(),
                           headers={'Content-Type': 'application/json'}, method='POST')
@@ -94,7 +120,10 @@ class SO101VLAAdapter:
             raise ValueError('Model service returned an invalid response') from exc
         if not isinstance(raw, Mapping) or 'error' in raw or 'actions' not in raw:
             raise ValueError('Model service returned no valid actions')
-        return _json_decode(raw['actions'])
+        return raw
+
+    def _request(self, model, payload):
+        return _json_decode(self._request_raw(model, payload)['actions'])
 
     async def _g05(self, model, instruction, external, wrist, state):
         """One upstream connection per chunk: infer once, then drain its cached steps."""

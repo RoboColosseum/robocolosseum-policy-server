@@ -1,0 +1,46 @@
+# Replace all /path/to placeholders. The launcher points to colosseum-policy-model
+# inside a dedicated SageVLA-A2 GPU environment; see docs/sagevla-a2.md.
+host: 127.0.0.1
+port: 8000
+log_dir: local-policy-logs
+start_timeout_seconds: 600
+backend:
+  name: vla
+  options:
+    external_sensor: head_image
+    wrist_sensor: left_image
+    http_timeout_seconds: 120
+models:
+  # Multi-embodiment RoboColosseum fine-tuned checkpoint (6-D joint_position in current LeRobot frame)
+  - name: sagevla-a2-ft-so101
+    url: https://huggingface.co/hxma/SageVLA-A2-RoboColosseum
+    revision: fcbb5f21f048d07b17adfa74c7205dced01c7e2c
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 30
+    max_horizon: 15
+    endpoint: http://127.0.0.1:9219
+    backend_options:
+      robot_type: so101
+      adapter: sagevla_a2_so101
+      joint_frame: current
+      num_steps: 10
+    launcher:
+      - /path/to/sagevla-env/bin/colosseum-policy-model
+      - sagevla_a2
+      - --robot-type
+      - so101
+      - --checkpoint
+      - /path/to/models/SageVLA-A2-RoboColosseum
+      - --source-root
+      - /path/to/SageVLA-A-series
+      - --base-model
+      - /path/to/models/Qwen3.5-4B
+      - --sagevla-embodiment
+      - so_follower
+      - --sagevla-reasoning-mode
+      - none
+      - --sagevla-return-steps
+      - "15"
+      - --port
+      - "9219"

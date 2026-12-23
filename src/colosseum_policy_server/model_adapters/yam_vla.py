@@ -20,7 +20,8 @@ class YAMVLAAdapter:
         self.timeout = _positive_float(options.get('http_timeout_seconds', 30), 'http_timeout_seconds')
 
     def validate(self, model):
-        if (model.backend_options.get('adapter') not in {'molmoact2_yam', 'groot_yam', 'pi05_yam', 'g05_yam', 'lingbot_yam'}
+        if (model.backend_options.get('adapter') not in {
+                'molmoact2_yam', 'groot_yam', 'pi05_yam', 'g05_yam', 'lingbot_yam', 'sagevla_a2_yam'}
                 or model.action_space != 'joint_position' or model.action_dim != 14
                 or model.control_hz != 30):
             raise ValueError('YAM VLA requires 14-D joint_position at 30 Hz')
@@ -46,6 +47,8 @@ class YAMVLAAdapter:
         payload.update(state=_json_array(np.r_[joints[:6], grippers[:1], joints[6:], grippers[1:]]),
                        instruction=observation.instruction,
                        num_steps=model.backend_options.get('num_steps', 10))
+        if model.backend_options.get('adapter') == 'sagevla_a2_yam':
+            payload['control_step'] = int(observation.control_step)
         return await asyncio.to_thread(self._request, model, payload)
 
     def _request(self, model, payload):
