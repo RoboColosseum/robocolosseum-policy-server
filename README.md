@@ -88,6 +88,21 @@ in that order. Then start the runtime:
 uv run colosseum-policy-local --config configs/local-runtime-so101.yaml
 ```
 
+When inference fails, the Client shows a code that says where. The same request ID (`<run>:<step>`)
+appears in the runtime, relay and model-server logs, and the relay log gives the time of each stage:
+
+| Code | Meaning |
+|---|---|
+| `MODEL_ENDPOINT_UNREACHABLE` | nothing listens on the local endpoint port: the relay or worker is not running |
+| `MODEL_SERVER_UNREACHABLE` | the relay runs, but cannot connect to the remote model server |
+| `MODEL_UPLOAD_TIMEOUT` | the observation was still being sent at the deadline: slow network |
+| `MODEL_RESPONSE_TIMEOUT` | the observation arrived, but the model was busy or too slow |
+| `MODEL_CONNECTION_LOST` | the connection dropped part-way |
+| `MODEL_REQUEST_INCOMPLETE` | the model server received only part of the request |
+| `MODEL_ACTIONS_REJECTED` | the model found no safe action chunk from this position |
+| `MODEL_ERROR`, `MODEL_INVALID_RESPONSE` | the model server failed; its reason is in the runtime log |
+| `INFERENCE_TIMEOUT` | no answer before the deadline, and no more detail is known |
+
 G05 runs at 15 Hz and the other four at 30 Hz; the Client runs one
 `control_hz` per session. The relay needs only the Python standard library; for
 an ngrok URL instead of a tailnet host, set `COLOSSEUM_TUNNEL_AUTH` (see the
