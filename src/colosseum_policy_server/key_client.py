@@ -1,4 +1,4 @@
-"""Fetch LLM provider keys from the central key server and report token usage to it.
+"""Fetch LLM provider keys from the central key server; report token usage and refused calls to it.
 
 Wire protocol v1: JSON over HTTP, every message sealed with AES-256-GCM under a key that only
 this workstation and the key server hold. The additional authenticated data ties a message to
@@ -32,11 +32,13 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 KEY_PATH = '/v1/key'
 USAGE_PATH = '/v1/usage'
+FAILURE_PATH = '/v1/failure'
 PROVIDERS = frozenset({'openai', 'xai', 'anthropic', 'google', 'alibaba', 'moonshot', 'openrouter'})
 SECRET_BYTES = 32
 NONCE_BYTES = 12
 MAX_REPLY_BYTES = 64 * 1024
-USAGE_RETRY_DELAYS_S = (2.0, 10.0)
+MAX_REQUEST_BYTES = 16 * 1024  # the server refuses larger messages
+REPORT_RETRY_DELAYS_S = (2.0, 10.0)
 ENCRYPTED_ERROR_STATUSES = frozenset({400, 403, 404, 409, 429})
 _DEVICE_ID = re.compile(r'[a-z0-9][a-z0-9._-]{0,62}')
 
@@ -249,12 +251,17 @@ async def _in_daemon_thread(function, *args):
     return await future
 
 
-async def _exchange(config: KeyServerConfig, path: str, fields: Mapping[str, Any]) -> dict[str, Any]:
-    """Send one sealed request, with a new request_id and ts, and return the opened reply."""
+def _request(config: KeyServerConfig, path: str, fields: Mapping[str, Any]) -> tuple[str, bytes]:
+    """Seal one request with a new request_id and ts. Returns the request_id and the HTTP body."""
     request_id = uuid4().hex
     payload = {'ts': int(time.time()), 'request_id': request_id, **fields}
-    body = json.dumps(seal(config.secret, config.device_id, payload,
-                           request_aad(path, config.device_id))).encode()
+    return request_id, json.dumps(seal(config.secret, config.device_id, payload,
+                                       request_aad(path, config.device_id))).encode()
+
+
+async def _exchange(config: KeyServerConfig, path: str, fields: Mapping[str, Any]) -> dict[str, Any]:
+    """Send one sealed request and return the opened reply."""
+    request_id, body = _request(config, path, fields)
     try:
         status, reply = await asyncio.wait_for(_in_daemon_thread(_post, config, path, body), config.timeout_s)
     except (TimeoutError, asyncio.TimeoutError):  # separate types before Python 3.11
@@ -301,15 +308,32 @@ async def report_usage(config: KeyServerConfig, *, provider: str, model: str, ru
                        totals: Mapping[str, int]) -> None:
     """Send one trial's token totals, retrying brief outages. Raises KeyServerError."""
     # The server counts an event_id once, so a retry after a lost reply is not counted twice.
-    fields = {'event_id': uuid4().hex, **_identity(provider, model, run_id), **totals}
-    for delay in (*USAGE_RETRY_DELAYS_S, None):
+    await _report(config, USAGE_PATH, {'event_id': uuid4().hex, **_identity(provider, model, run_id), **totals})
+
+
+async def report_failure(config: KeyServerConfig, *, provider: str, model: str, run_id: str,
+                         key_last4: str, status: int, reply: Any) -> None:
+    """Tell the key server that the provider refused a model call. Raises KeyServerError.
+
+    The server decides whether the key is to blame.
+    """
+    fields = {**_identity(provider, model, run_id), 'key_last4': key_last4, 'status': status, 'reply': reply}
+    try:
+        fits = len(_request(config, FAILURE_PATH, fields)[1]) <= MAX_REQUEST_BYTES
+    except (TypeError, ValueError, RecursionError):
+        fits = False
+    await _report(config, FAILURE_PATH, fields if fits else {**fields, 'reply': None})
+
+
+async def _report(config: KeyServerConfig, path: str, fields: Mapping[str, Any]) -> None:
+    for delay in (*REPORT_RETRY_DELAYS_S, None):
         try:
-            answer = await _exchange(config, USAGE_PATH, fields)
+            answer = await _exchange(config, path, fields)
         except KeyServerError as exc:
             if delay is None or exc.code not in {'unreachable', 'timeout', 'rate_limited'}:
                 raise
             await asyncio.sleep(delay)
         else:
             if answer.get('ok') is not True:
-                raise KeyServerError('bad_reply', 'usage not confirmed')
+                raise KeyServerError('bad_reply', 'report not confirmed')
             return

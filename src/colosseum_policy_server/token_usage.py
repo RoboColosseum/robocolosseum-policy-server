@@ -1,4 +1,4 @@
-"""Add up the token usage that LLM providers report during one trial.
+"""Watch the provider replies of one trial: add up token usage and notice refused calls.
 
 The pinned Inspect agent keeps usage only for Anthropic's Messages API, and CaP-X keeps none, so
 the counts are read from the providers' HTTP replies. Only reported numbers are used: a reply
@@ -6,9 +6,12 @@ without usage is not counted, and nothing is estimated.
 """
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 FIELDS = ('calls', 'input_tokens', 'output_tokens', 'cache_read_tokens', 'cache_write_tokens')
+# Statuses that may mean the API key expired, was revoked or ran out of credit.
+REFUSED_STATUSES = frozenset({400, 401, 402, 403, 429})
+MAX_REFUSALS = 10  # per trial, in case a provider puts something unique in its error code
 
 
 def _count(source: Any, name: str) -> int | None:
@@ -50,11 +53,29 @@ def normalize(path: str, usage: Any) -> dict[str, int] | None:
     return _split(total, output, read, _count(details, 'cache_write_tokens'))
 
 
-class UsageMeter:
-    """Totals for one trial. Attach it to the session's LLM client before the first call."""
+def _error_kind(reply: Any) -> tuple:
+    """The provider's own error code, type and status, wherever it puts them."""
+    if isinstance(reply, list) and reply:  # Gemini's OpenAI-compatible API wraps the error in a list
+        reply = reply[0]
+    if isinstance(reply, Mapping) and isinstance(reply.get('error'), Mapping):
+        reply = reply['error']
+    if not isinstance(reply, Mapping):
+        return ()
+    return tuple(value if isinstance(value, (str, int)) else None
+                 for value in (reply.get('code'), reply.get('type'), reply.get('status')))
 
-    def __init__(self) -> None:
+
+class UsageMeter:
+    """Totals for one trial. Attach it to the session's LLM client before the first call.
+
+    `on_refused(status, reply)` is called from the model call's thread, once for each status and
+    provider error code, with the parsed JSON reply or None. It must return at once.
+    """
+
+    def __init__(self, on_refused: Callable[[int, Any], None] | None = None) -> None:
         self.totals = dict.fromkeys(FIELDS, 0)
+        self._on_refused = on_refused
+        self._refusals: set[tuple] = set()
 
     def attach(self, client: Any) -> bool:
         """Watch a client's replies. Returns False when it exposes no usage."""
@@ -68,7 +89,15 @@ class UsageMeter:
         return True
 
     def _record(self, response: Any) -> None:
-        if response.status_code != 200:
+        if response.status_code in REFUSED_STATUSES:
+            response.read()  # kept by httpx, so the client can still read or stream it
+            try:
+                self._refused(response)
+            except Exception:  # reporting must never fail a model call
+                pass
+            return
+        # Reading a streamed answer here would hold it back until it is complete.
+        if response.status_code != 200 or 'text/event-stream' in response.headers.get('content-type', ''):
             return
         # A failed read must reach the client, which retries it as it would without this hook.
         response.read()
@@ -76,6 +105,18 @@ class UsageMeter:
             self._add(normalize(response.request.url.path, response.json().get('usage')))
         except Exception:  # accounting must never fail a model call
             pass
+
+    def _refused(self, response: Any) -> None:
+        if self._on_refused is None:
+            return
+        try:
+            reply = response.json()
+        except (ValueError, RecursionError):
+            reply = None
+        kind = (response.status_code, *_error_kind(reply))
+        if kind not in self._refusals and len(self._refusals) < MAX_REFUSALS:
+            self._refusals.add(kind)
+            self._on_refused(response.status_code, reply)
 
     def add_agy(self, usage: Any) -> None:
         """Antigravity CLI: input includes cache reads and output includes thinking."""

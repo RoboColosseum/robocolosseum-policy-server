@@ -16,7 +16,8 @@ import yaml
 from colosseum_policy_server import colosseum_pb2 as pb
 from colosseum_policy_server import key_client
 from colosseum_policy_server.key_client import (KeyServerConfig, KeyServerError, MessageError, decode_secret,
-                                                fetch_key, key_provider, open_sealed, report_usage,
+                                                fetch_key, key_provider, open_sealed, report_failure,
+                                                report_usage,
                                                 request_aad, response_aad, seal)
 from colosseum_policy_server.local_protocol import decode_control, encode_control
 from colosseum_policy_server.local_runtime import LocalModel, LocalPolicyRuntime, RuntimeConfig
@@ -65,7 +66,7 @@ class FakeServer:
 
     @staticmethod
     def answer(path, request):
-        if path == '/v1/usage':
+        if path in ('/v1/usage', '/v1/failure'):
             return 200, {'ok': True}
         return 200, {'provider': request['provider'], 'model': request['model'], 'api_key': API_KEY}
 
@@ -335,7 +336,7 @@ async def test_slow_lookup_is_covered_by_the_timeout(monkeypatch):
 
 
 async def test_usage_report_and_retry_keep_one_event_id(server, monkeypatch):
-    monkeypatch.setattr(key_client, 'USAGE_RETRY_DELAYS_S', (0, 0))
+    monkeypatch.setattr(key_client, 'REPORT_RETRY_DELAYS_S', (0, 0))
     outcomes = iter([(429, {'error': 'rate_limited'}), (200, {'ok': True})])
     server.reply = lambda path, request: next(outcomes)
     await report_usage(settings(server.url), provider='xai', model='grok-test', run_id='run-1', totals=USAGE)
@@ -347,13 +348,52 @@ async def test_usage_report_and_retry_keep_one_event_id(server, monkeypatch):
 
 
 async def test_usage_report_gives_up(server, monkeypatch):
-    monkeypatch.setattr(key_client, 'USAGE_RETRY_DELAYS_S', (0, 0))
+    monkeypatch.setattr(key_client, 'REPORT_RETRY_DELAYS_S', (0, 0))
     for code, status, attempts in (('rate_limited', 429, 3), ('bad_request', 400, 1)):
         server.requests.clear()
         server.reply = lambda path, request: (status, {'error': code})
         with pytest.raises(KeyServerError):
             await report_usage(settings(server.url), provider='xai', model='m', run_id='r', totals=USAGE)
         assert len(server.requests) == attempts
+
+
+def refusal(url, reply, **changes):
+    return report_failure(settings(url), **{**dict(provider='openai', model='gpt-test', run_id='run-1',
+                                                   key_last4='6789', status=429, reply=reply), **changes})
+
+
+async def test_failure_report(server):
+    reply = {'error': {'code': 'insufficient_quota', 'message': 'é'}}
+    await refusal(server.url, reply)
+    path, request = server.requests[0]
+    assert path == '/v1/failure'
+    assert set(request) == {'ts', 'request_id', 'provider', 'model', 'run_id', 'hostname', 'key_last4', 'status', 'reply'}
+    assert (request['key_last4'], request['status'], request['reply']) == ('6789', 429, reply)
+
+
+@pytest.mark.parametrize('size, kept', [(11_000, True), (12_500, False), (200_000, False)])
+async def test_failure_report_stays_under_the_message_limit(server, size, kept):
+    await refusal(server.url, {'error': 'x' * size})
+    assert len(server.http[0][2]) <= 16 * 1024
+    assert (server.requests[0][1]['reply'] is not None) is kept
+
+
+async def test_failure_report_without_a_usable_reply(server):
+    nested = []
+    for _ in range(100_000):
+        nested = [nested]
+    for reply in (None, nested):
+        await refusal(server.url, reply)
+        assert server.requests.pop()[1]['reply'] is None
+    while nested:  # taken apart step by step: freeing it at once can overflow old interpreters
+        nested = nested.pop()
+
+
+async def test_failure_report_to_an_older_server_is_sent_once(server):
+    server.raw = lambda path, envelope: (404, {}, b'Not Found')
+    with pytest.raises(KeyServerError) as caught:
+        await refusal(server.url, None)
+    assert caught.value.code == 'bad_reply' and len(server.http) == 1
 
 
 # ------------------------------------------------------------------- provider
@@ -442,10 +482,10 @@ async def test_trial_uses_the_central_key_and_reports_usage(server, tmp_path, ca
     assert backend.started[0]['api_key'] == API_KEY
     assert 'api_key' not in backend.request
     assert decode_control(ws.sent[0])['type'] == 'ready'
-    await runtime.finish_usage_reports()
+    await runtime.finish_reports()
     assert [path for path, _ in server.requests] == ['/v1/key', '/v1/usage']
     assert server.requests[1][1]['output_tokens'] == 20 and server.requests[1][1]['run_id'] == 'run'
-    assert not runtime._usage_reports
+    assert not runtime._reports
     output = ''.join(capsys.readouterr())
     assert 'usage_reported' in output and API_KEY not in output and CLIENT_KEY not in output
     assert all(API_KEY.encode() not in bytes(message if isinstance(message, bytes) else message.encode())
@@ -468,7 +508,7 @@ async def test_requests_that_do_not_use_the_key_server(server, tmp_path, case):
         backend.verification_only, extra = True, {'test': True}
     _, runtime = await trial(tmp_path, backend, key_server, item, **extra)
     assert backend.started[0]['api_key'] == CLIENT_KEY and 'api_key' not in backend.request
-    assert server.http == [] and not runtime._usage_reports and backend.ended
+    assert server.http == [] and not runtime._reports and backend.ended
 
 
 @pytest.mark.parametrize('code', ['unreachable', 'unauthorized', 'model_not_allowed', 'clock_skew'])
@@ -496,7 +536,7 @@ async def test_failed_backend_start_clears_the_key_and_reports_nothing(server, t
     backend = Backend(fail=RuntimeError('no'))
     ws, runtime = await trial(tmp_path, backend, settings(server.url))
     assert error_code(ws.sent[0]) == 'MODEL_START_FAILED' and 'api_key' not in backend.request
-    assert not runtime._usage_reports
+    assert not runtime._reports
 
 
 async def test_usage_failure_does_not_affect_the_trial(server, tmp_path, capsys):
@@ -510,9 +550,9 @@ async def test_usage_failure_does_not_affect_the_trial(server, tmp_path, capsys)
     server.reply = reply
     ws, runtime = await trial(tmp_path, Backend(), settings(server.url))
     # The trial has ended while the report is still waiting for its answer.
-    assert len(ws.sent) == 1 and len(runtime._usage_reports) == 1
+    assert len(ws.sent) == 1 and len(runtime._reports) == 1
     release.set()
-    await runtime.finish_usage_reports()
+    await runtime.finish_reports()
     failed = events(capsys.readouterr().out)[-1]
     assert failed['event'] == 'usage_report_failed' and failed['reason'] == 'bad_request'
 
@@ -525,16 +565,92 @@ async def test_no_usage_is_reported_without_counts(server, tmp_path, case):
     elif case == 'missing':
         backend.attach_usage = None
     ws, runtime = await trial(tmp_path, backend, settings(server.url))
-    assert decode_control(ws.sent[0])['type'] == 'ready' and not runtime._usage_reports
+    assert decode_control(ws.sent[0])['type'] == 'ready' and not runtime._reports
     assert [path for path, _ in server.requests] == ['/v1/key']
 
 
 async def test_server_exit_waits_only_briefly_for_reports(tmp_path):
     runtime = LocalPolicyRuntime(RuntimeConfig('127.0.0.1', 8000, 'unused', {}, tmp_path, 1, {}), Backend())
-    await runtime.finish_usage_reports()
+    await runtime.finish_reports()
     task = asyncio.create_task(asyncio.sleep(60))
-    runtime._usage_reports.add(task)
+    runtime._reports.add(task)
     started = time.monotonic()
-    await runtime.finish_usage_reports(.05)
+    await runtime.finish_reports(.05)
     assert time.monotonic() - started < 2
     task.cancel()
+
+
+class RefusedBackend(Backend):
+    """Each inference makes one refused call from a worker thread, like the real backends."""
+
+    async def start_session(self, model, request):
+        await super().start_session(model, request)
+        self.seconds = []
+
+    def attach_usage(self, meter):
+        self.meter = meter
+        return True
+
+    async def infer(self, model, observation):
+        import httpx
+        reply = {'error': {'code': 'invalid_api_key', 'message': 'reply text ' + API_KEY[-4:]}}
+
+        def call():
+            started = time.monotonic()
+            for _ in range(3):  # the client's retries
+                self.meter._record(httpx.Response(401, json=reply))
+            self.seconds.append(time.monotonic() - started)
+        await asyncio.to_thread(call)
+        raise RuntimeError('refused')
+
+
+def refused_trial(tmp_path, key_server, monkeypatch):
+    frame = pb.RelayFrame(protocol_version=1, type=pb.OBSERVATION, session_id='run', sequence=1, deadline_ms=5000,
+                          payload=pb.Observation(control_step=0).SerializeToString()).SerializeToString()
+    recv = Socket.recv
+
+    async def first_prepare_then_observation(self):
+        message = await recv(self)
+        self.messages.insert(0, frame)
+        return message
+    monkeypatch.setattr(Socket, 'recv', first_prepare_then_observation)
+    return trial(tmp_path, RefusedBackend(), key_server)
+
+
+async def test_refused_call_is_reported_even_when_it_ends_the_trial(server, tmp_path, capsys, monkeypatch):
+    pytest.importorskip('httpx')
+    release = threading.Event()
+
+    def reply(path, request):
+        if path == '/v1/failure':
+            release.wait(5)
+        return server.answer(path, request)
+    server.reply = reply
+    ws, runtime = await refused_trial(tmp_path, settings(server.url), monkeypatch)
+    # The trial is over and the model calls returned while the key server had not answered.
+    assert error_code(ws.sent[-1]) == 'INFERENCE_FAILED' and len(runtime._reports) == 1
+    assert runtime.backend.seconds[0] < 1
+    release.set()
+    await runtime.finish_reports()
+    reports = [request for path, request in server.requests if path == '/v1/failure']
+    assert len(reports) == 1 and reports[0]['reply']['error']['code'] == 'invalid_api_key'
+    assert reports[0]['key_last4'] == API_KEY[-4:] and reports[0]['status'] == 401
+    assert (reports[0]['provider'], reports[0]['model'], reports[0]['run_id']) == ('anthropic', 'claude-test', 'run')
+    output = ''.join(capsys.readouterr())
+    assert [event['status'] for event in events(output) if event['event'] == 'failure_reported'] == [401]
+    assert API_KEY[-4:] not in output and 'reply text' not in output
+
+
+async def test_older_key_server_costs_one_log_line(server, tmp_path, capsys, monkeypatch):
+    pytest.importorskip('httpx')
+    seal_reply = server.handle
+
+    def handle(path, envelope):
+        return (404, {}, b'Not Found') if path == '/v1/failure' else seal_reply(path, envelope)
+    server.handle = handle
+    ws, runtime = await refused_trial(tmp_path, settings(server.url), monkeypatch)
+    await runtime.finish_reports()
+    assert error_code(ws.sent[-1]) == 'INFERENCE_FAILED'
+    failed = [event for event in events(capsys.readouterr().out) if event['event'].startswith('failure')]
+    assert failed == [{'event': 'failure_report_failed', 'run_id': 'run', 'model': 'claude-test',
+                       'reason': 'bad_reply', 'status': 401}]

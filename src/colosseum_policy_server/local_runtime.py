@@ -24,7 +24,7 @@ from . import colosseum_pb2 as pb
 from .local_protocol import decode_control, encode_control
 from .backends import LocalModel, PolicyBackend
 from .backends.base import PolicyStopped
-from .key_client import KeyServerConfig, KeyServerError, fetch_key, key_provider, report_usage
+from .key_client import KeyServerConfig, KeyServerError, fetch_key, key_provider, report_failure, report_usage
 from .token_usage import UsageMeter
 
 
@@ -181,7 +181,7 @@ class LocalPolicyRuntime:
 
     def __init__(self, config: RuntimeConfig, backend: PolicyBackend | None = None, supervisor: LocalServiceSupervisor | None = None):
         self.config, self.backend, self.supervisor, self.lock = config, backend or load_backend(config.backend_name, config.backend_options), supervisor or LocalServiceSupervisor(config), asyncio.Lock()
-        self._usage_reports: set[asyncio.Task] = set()
+        self._reports: set[asyncio.Task] = set()
     async def _error(self, ws, run_id: str, code: str, message: str) -> None:
         payload = pb.Error(code=code, message=message, retryable=False).SerializeToString()
         await ws.send(pb.RelayFrame(protocol_version=1, type=pb.ERROR, session_id=run_id, payload=payload).SerializeToString())
@@ -202,9 +202,18 @@ class LocalPolicyRuntime:
         self._progress('key_fetched', request["run_id"], model, provider=provider)
         return provider
 
-    def _attach_usage(self, run_id: str, model: LocalModel) -> UsageMeter | None:
+    def _attach_usage(self, run_id: str, model: LocalModel, provider: str, key_last4: str) -> UsageMeter | None:
+        """Watch the session's model calls: refused ones are reported at once, tokens at the end."""
+        loop = asyncio.get_running_loop()
+        identity = dict(provider=provider, model=model.name, run_id=run_id)
+
+        def on_refused(status: int, reply: Any) -> None:  # called from the model call's thread
+            loop.call_soon_threadsafe(lambda: self._report(
+                'failure', run_id, model, dict(status=status),
+                report_failure(self.config.key_server, **identity, key_last4=key_last4, status=status, reply=reply)))
+
         try:
-            meter = UsageMeter()
+            meter = UsageMeter(on_refused)
             attach = getattr(self.backend, "attach_usage", None)
             if attach is not None and attach(meter):
                 return meter
@@ -213,26 +222,25 @@ class LocalPolicyRuntime:
             self._progress('usage_unavailable', run_id, model, error_type=type(exc).__name__)
         return None
 
-    def _report_usage(self, run_id: str, model: LocalModel, provider: str, totals: Mapping[str, int]) -> None:
-        """Send token totals in the background: the trial is over and the next must not wait."""
+    def _report(self, kind: str, run_id: str, model: LocalModel, details: Mapping[str, int], sending) -> None:
+        """Await a key server report in the background, so that no model call or trial waits for it."""
         async def send():
             try:
-                await report_usage(self.config.key_server, provider=provider, model=model.name,
-                                   run_id=run_id, totals=totals)
+                await sending
             except Exception as exc:
                 reason = exc.code if isinstance(exc, KeyServerError) else type(exc).__name__
-                self._progress('usage_report_failed', run_id, model, reason=reason, **totals)
+                self._progress(f'{kind}_report_failed', run_id, model, reason=reason, **details)
             else:
-                self._progress('usage_reported', run_id, model, **totals)
+                self._progress(f'{kind}_reported', run_id, model, **details)
 
         task = asyncio.create_task(send())
-        self._usage_reports.add(task)
-        task.add_done_callback(self._usage_reports.discard)
+        self._reports.add(task)
+        task.add_done_callback(self._reports.discard)
 
-    async def finish_usage_reports(self, timeout_s: float = 3.0) -> None:
+    async def finish_reports(self, timeout_s: float = 3.0) -> None:
         """Give reports still being sent a moment before the server exits."""
-        if self._usage_reports:
-            await asyncio.wait(set(self._usage_reports), timeout=timeout_s)
+        if self._reports:
+            await asyncio.wait(set(self._reports), timeout=timeout_s)
 
     async def handle(self, ws) -> None:
         run_id = ""
@@ -288,11 +296,12 @@ class LocalPolicyRuntime:
                         if start is not None:
                             try:
                                 provider = await self._use_key_server(model, request)
+                                key_last4 = request["api_key"][-4:] if provider is not None else ""
                                 await start(model, request)
                             finally:
                                 request.pop("api_key", None)
                             if provider is not None:
-                                meter = self._attach_usage(run_id, model)
+                                meter = self._attach_usage(run_id, model, provider, key_last4)
                     except Exception:
                         print(traceback.format_exc(), flush=True)
                         await self._error(ws, run_id, "MODEL_START_FAILED", "Model startup failed")
@@ -320,7 +329,9 @@ class LocalPolicyRuntime:
                     finally:
                         # After end(): it waits for a model call that is still running.
                         if meter is not None and meter.totals["calls"]:
-                            self._report_usage(run_id, model, provider, dict(meter.totals))
+                            totals = dict(meter.totals)
+                            self._report('usage', run_id, model, totals, report_usage(
+                                self.config.key_server, provider=provider, model=model.name, run_id=run_id, totals=totals))
         except Exception: print(traceback.format_exc(), flush=True); await self._error(ws, run_id, "INVALID_REQUEST", "Invalid local policy request")
     async def _serve(self, ws, run_id: str, model: LocalModel) -> None:
         sequence = 1
