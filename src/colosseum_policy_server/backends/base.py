@@ -1,8 +1,10 @@
 """Robot-independent contract for local policy backend plugins."""
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 import ipaddress
+import time
 from typing import Any, Mapping, Protocol
 from urllib.parse import urlsplit
 
@@ -34,6 +36,33 @@ class PolicyStopped(Exception):
             raise ValueError("invalid policy stop reason")
         self.reason = reason
         super().__init__(reason)
+
+
+class ModelServiceError(ValueError):
+    """A model call failed for a known reason.
+
+    code and message are sent to the Client, so they must never hold paths, credentials or text from
+    the model service. detail is for the local log only.
+    """
+
+    def __init__(self, code: str, message: str, detail: str = ""):
+        self.code, self.message = code, message
+        super().__init__(f"{message} [{detail}]" if detail else message)
+
+
+@dataclass(frozen=True)
+class InferenceCall:
+    """The runtime's current inference: an ID for the logs, and its time.monotonic() deadline."""
+    request_id: str
+    deadline: float
+
+    @classmethod
+    def start(cls, session_id: str, step: int, seconds: float) -> "InferenceCall":
+        session = "".join(c if c.isascii() and (c.isalnum() or c in "-_.") else "_" for c in session_id[:64])
+        return cls(f"{session}:{step}", time.monotonic() + seconds)
+
+
+INFERENCE_CALL: ContextVar[InferenceCall | None] = ContextVar("inference_call", default=None)
 
 
 @dataclass(frozen=True)

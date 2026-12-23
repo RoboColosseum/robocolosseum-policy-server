@@ -19,6 +19,7 @@ import time
 import numpy as np
 
 from .local_runtime import LocalServiceSupervisor, RuntimeConfig, load_backend
+from .backends.base import INFERENCE_CALL, InferenceCall, ModelServiceError
 from .sdk import AsyncColosseumPolicySDK, StaleObservationError
 
 
@@ -82,6 +83,7 @@ class RemotePolicyRunner:
         started = time.monotonic()
         budget = (observation.deadline_ms or 30000) / 1000
         try:
+            INFERENCE_CALL.set(InferenceCall.start(observation.session_id, observation.message.control_step, budget))
             output = await asyncio.wait_for(self.backend.infer(self.model, observation.message), budget)
             actions = np.asarray(output['actions'] if isinstance(output, Mapping) else output, dtype=np.float32)
             await self.sdk.send_action(output if isinstance(output, Mapping) else actions,
@@ -91,7 +93,8 @@ class RemotePolicyRunner:
             return
         except Exception as exc:
             _log("inference_failed", sequence=observation.sequence, error=f"{type(exc).__name__}: {exc}")
-            await self.sdk.send_error("INFERENCE_FAILED", "Remote inference failed", observation=observation)
+            reason = f"{exc.code}: {exc.message}" if isinstance(exc, ModelServiceError) else "Remote inference failed"
+            await self.sdk.send_error("INFERENCE_FAILED", reason, observation=observation)
             return
         _log("step", sequence=observation.sequence, control_step=observation.control_step,
              horizon=len(actions), infer_s=round(time.monotonic() - started, 3))

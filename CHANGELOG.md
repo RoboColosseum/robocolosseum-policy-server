@@ -7,11 +7,17 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 ### Added
 - Optional `key_server` section in the local runtime config. The Policy Server then fetches the LLM provider key from a central key server at the start of each LLM trial, over an AES-256-GCM encrypted exchange, instead of using the key the Client sends. It reports the trial's token totals when the trial ends, and a model call that the provider refuses at once. See [`docs/key-server.md`](docs/key-server.md).
 
+### Changed
+- Inference failures report where they happened (`MODEL_UPLOAD_TIMEOUT`, `MODEL_ACTIONS_REJECTED`, ...; see the README) instead of `INFERENCE_FAILED: Local inference failed`.
+- `policy_server_relay.py` never sends a timed-out request again, drops a request when the runtime stops waiting, and serves requests in parallel, so one timeout no longer causes the next.
+- Runtime and relay logs carry timestamps and a shared request ID; the relay logs connect, upload and response times.
+
 ### Dependencies
 - `cryptography` (>=43), for AES-256-GCM. The Python standard library has no authenticated encryption.
 
 ### Impact on stations
-- None without a `key_server` section, apart from installing the new dependency. With it, a trial does not start if the key server cannot be reached or refuses the request.
+- Inference failures: Restart the relays and the runtime to use this. No config changes.
+- Key server: none without a `key_server` section, apart from installing the new dependency. With it, a trial does not start if the key server cannot be reached or refuses the request.
 
 ### Impact on model owners
 - None. The new dependency is installed with the SDK.

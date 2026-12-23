@@ -1,12 +1,10 @@
 """YAM MolmoAct2/GR00T/pi05/G05 HTTP /act adapter (json_numpy protocol)."""
 import asyncio
-import json
-from collections.abc import Mapping
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
 import numpy as np
 
+from .act_http import post_act
 from .observation import _rgb, _state
 from .bounds import check_bounds
 from .franka_vla import _finite_matrix, _positive_float
@@ -49,18 +47,7 @@ class YAMVLAAdapter:
         return await asyncio.to_thread(self._request, model, payload)
 
     def _request(self, model, payload):
-        request = Request(model.endpoint.rstrip('/') + '/act',
-                          data=json.dumps(payload, separators=(',', ':')).encode(),
-                          headers={'Content-Type': 'application/json'}, method='POST')
-        try:
-            with urlopen(request, timeout=self.timeout) as response:
-                raw = json.loads(response.read().decode('utf-8'))
-        except HTTPError as exc:
-            raise ValueError(f'Model service returned HTTP {exc.code}') from exc
-        except (URLError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise ValueError('Model service returned an invalid response') from exc
-        if not isinstance(raw, Mapping) or 'error' in raw or 'actions' not in raw:
-            raise ValueError('Model service returned no valid actions')
+        raw = post_act(model.endpoint, payload, self.timeout, urlopen)
         actions = _finite_matrix(_json_decode(raw['actions']), 14)
         if len(actions) > model.max_horizon:
             raise ValueError('YAM action chunk exceeds max_horizon')

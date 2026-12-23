@@ -652,5 +652,6 @@ async def test_older_key_server_costs_one_log_line(server, tmp_path, capsys, mon
     await runtime.finish_reports()
     assert error_code(ws.sent[-1]) == 'INFERENCE_FAILED'
     failed = [event for event in events(capsys.readouterr().out) if event['event'].startswith('failure')]
+    assert [event.pop('time', None) is not None for event in failed] == [True]
     assert failed == [{'event': 'failure_report_failed', 'run_id': 'run', 'model': 'claude-test',
                        'reason': 'bad_reply', 'status': 401}]
