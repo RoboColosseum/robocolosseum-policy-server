@@ -372,6 +372,7 @@ def test_yam_runtime_delta_reorder_history_reset_and_gripper_clipping(sagevla_as
     worker = SageVLAA2Runtime(ckpt_ft, source_root=source, base_model=base_model, robot_type="yam")
     assert worker.spec.name == "bi_yam_follower"
     assert worker.reasoning_mode == "none"
+    assert "without control_step" not in caplog.text
 
     calls["build_inference"].clear()
     blank = np.zeros((8, 8, 3), dtype=np.uint8)
@@ -415,6 +416,7 @@ def test_yam_runtime_delta_reorder_history_reset_and_gripper_clipping(sagevla_as
     assert np.all(clipped_out["actions"][:, [6, 13]] == 1.0)
     assert np.all(clipped_out["raw_actions"][:, [6, 13]] > 1.4)
     assert "left_gripper clipped" in caplog.text
+    assert "without control_step" in caplog.text
 
 
 def test_pretrained_base_defaults_to_text_reasoning_and_tracks_memory(sagevla_assets, monkeypatch):
