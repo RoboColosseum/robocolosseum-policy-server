@@ -29,6 +29,11 @@ the decoding/validation stage and safe frame metadata, without image bytes or
 credentials. These diagnostics are in the Policy Server output, not necessarily
 the launcher's model-worker log.
 
+## Central LLM Keys
+
+An optional top-level `key_server` section makes the runtime fetch LLM provider
+keys from a central device and report token usage. See [key server](key-server.md).
+
 ## DROID Model Workers
 
 Install `colosseum-policy-server[droid]` to enable the built-in `droid`

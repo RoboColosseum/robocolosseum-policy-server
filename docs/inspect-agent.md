@@ -117,6 +117,10 @@ to fall back to the Policy Server host's own keys. The per-agent HTTP client
 holds the key in memory until cleanup; Python does not guarantee secure memory
 erasure. Only send keys to a trusted Policy Server.
 
+To keep keys on one central device instead of every workstation, configure a
+[key server](key-server.md). The Policy Server then fetches the key at the start
+of each trial and ignores the one the Client sends.
+
 Credential delivery requires `wss://` or literal loopback `ws://` (including
 an SSH tunnel). The runtime listener itself stays on loopback; use the existing
 SSH tunnel or a TLS proxy for a remote Robot Client.

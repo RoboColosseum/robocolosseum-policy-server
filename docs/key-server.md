@@ -1,0 +1,106 @@
+# Central key server
+
+By default the Client sends the LLM provider key with each trial
+([Client-owned API keys](inspect-agent.md#client-owned-api-keys-byok)). With a key server, the
+Policy Server fetches the key from one central device at the start of each LLM trial instead, so
+workstations do not store provider keys. When the trial ends it reports the trial's token totals.
+
+## Set up a workstation
+
+1. In the key server's web interface, add this workstation. It gives you a device ID and an AES key.
+2. Save the AES key as one line, readable only by the user that runs the Policy Server. This reads
+   it without showing it or putting it in the shell history:
+
+   ```bash
+   mkdir -p ~/.config/colosseum && (umask 077 && IFS= read -rs KEY && printf '%s\n' "$KEY" > ~/.config/colosseum/key.secret) && chmod 600 ~/.config/colosseum/key.secret
+   ```
+
+3. Add this top-level section to the runtime config and restart the Policy Server:
+
+   ```yaml
+   key_server:
+     url: http://<key-device>:9180
+     device_id: yam-station-1
+     secret_file: ~/.config/colosseum/key.secret
+     timeout_s: 10      # optional, at most 60
+   ```
+
+The section is checked at startup. The server refuses unknown settings, a secret file that group or
+others can access, and a secret that is not exactly 32 bytes of URL-safe base64. Restart it after
+changing the secret.
+
+The Client is unchanged. It still needs an entry in `llm_api_keys` for each provider, because that is
+how the Router learns which LLMs it may assign. The Policy Server discards the value the Client sends
+for these trials, so it can be a placeholder.
+
+## Which trials use it
+
+Every `model_type: llm` trial that uses an API key, in both the agent and CaP-X. These do not use it
+and behave as before: VLA models, Claude Code account logins, verification-only backends, and any
+config without a `key_server` section.
+
+The Policy Server asks for the model's registered `name` and the provider that its backend will call:
+
+| Model name | Provider requested |
+|---|---|
+| `gpt-*` | `openai` |
+| `grok-*` | `xai` |
+| `claude-*` | `anthropic` |
+| `gemini-*` | `google` |
+| `qwen*` | `alibaba` |
+| `kimi-*` | `moonshot` |
+| any model with `llm_endpoint: openrouter` | `openrouter` |
+
+The key server holds one key per provider. It must be valid for the endpoint the model is configured
+to call: a relay key for a relay URL, or a key for the matching region.
+
+## When a key cannot be fetched
+
+The trial stops with `MODEL_START_FAILED` before the robot moves. The Policy Server never falls back
+to the Client's key. Its terminal shows a `key_fetch_failed` event with one of these reasons:
+
+| `reason` | Meaning |
+|---|---|
+| `unreachable`, `timeout` | No connection, or no answer within `timeout_s` |
+| `unauthorized` | Unknown or disabled `device_id`, or the wrong secret |
+| `model_not_allowed` | The model is not allowed for this workstation |
+| `provider_not_allowed` | The provider's key is paused |
+| `no_key` | The key server has no key for this provider |
+| `clock_skew` | This machine's clock and the key server's differ too much (more than 2 minutes) |
+| `rate_limited` | Too many requests; wait a minute |
+| `bad_reply` | The reply was not a valid, authentic answer to this request |
+| `replay`, `bad_request` | The key server rejected the request; check that both sides are up to date |
+| `unknown_provider` | The model has no provider in the table above |
+
+Logs never contain the provider key, the secret or the encrypted messages.
+
+## Token usage
+
+The totals come from the usage numbers in the provider's own replies. Nothing is estimated: a reply
+without usage is not counted, and a trial with no counted reply sends no report.
+
+| Path | Source |
+|---|---|
+| Agent and CaP-X over HTTP (Messages, Responses, Chat Completions) | `usage` in each successful reply |
+| Gemini through the Antigravity CLI | `usage` in each `agy` result, including answers that were rejected and retried |
+| Claude Code account login | Not reported; it does not use a central key |
+
+- `input_tokens` excludes cached tokens, which are reported separately as cache reads and writes.
+- `output_tokens` includes reasoning. xAI and Gemini count reasoning only in `total_tokens`, so output
+  is `total_tokens` minus the prompt when that is larger than `completion_tokens`.
+- The Antigravity CLI's documentation does not say how its counts relate. Its published examples show
+  cache reads inside `input_tokens` and thinking inside `output_tokens`, and they are treated that way.
+- A relay that removes or rewrites `usage` changes what is reported.
+
+The report is sent in the background after the trial, with up to three attempts. It cannot fail or
+delay a trial. If all attempts fail, the terminal shows `usage_report_failed` with the counts, and
+they are missing from the key server's history. Reports still waiting when the server is stopped get
+three seconds. A trial cut off by a crash or a power loss is not reported.
+
+## Security
+
+Every message in both directions is encrypted and authenticated with AES-256-GCM under the
+workstation's own key, so the connection can be plain HTTP inside a private network. Redirects and
+proxy environment variables are ignored. The key stays in memory until the trial's LLM client closes;
+Python cannot guarantee that it is then erased. Anyone who can read the secret file can request the
+keys allowed for that workstation: if a workstation is lost, disable it on the key server.

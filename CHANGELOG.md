@@ -2,6 +2,20 @@
 
 All notable changes are listed here. See `VERSIONING.md` for the versioning rules.
 
+## Unreleased
+
+### Added
+- Optional `key_server` section in the local runtime config. The Policy Server then fetches the LLM provider key from a central key server at the start of each LLM trial, over an AES-256-GCM encrypted exchange, instead of using the key the Client sends. It reports the trial's token totals when the trial ends. See [`docs/key-server.md`](docs/key-server.md).
+
+### Dependencies
+- `cryptography` (>=43), for AES-256-GCM. The Python standard library has no authenticated encryption.
+
+### Impact on stations
+- None without a `key_server` section, apart from installing the new dependency. With it, a trial does not start if the key server cannot be reached or refuses the request.
+
+### Impact on model owners
+- None. The new dependency is installed with the SDK.
+
 ## v1.0.1 — 2026-12-17
 
 First versioned baseline. No functional change from the previous `main`; this release adds the versioning policy and aligns the package version with the tag.

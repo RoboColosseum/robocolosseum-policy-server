@@ -20,6 +20,12 @@ backend:
       # If Claude Code is installed outside PATH, set its absolute CLI path.
       # claude-fable-5-2 through the Claude Code login needs Claude Code 2.1.290 or newer.
       # claude_command: /absolute/path/to/claude
+# Optional: fetch LLM keys from a central key server instead of the Client (docs/key-server.md).
+# key_server:
+#   url: http://<key-device>:9180
+#   device_id: so101-station-1
+#   secret_file: ~/.config/colosseum/key.secret  # chmod 600
+#   timeout_s: 10
 models:
   # Identity, revision and action contract must match the Router registration.
   - name: molmoact2-so101

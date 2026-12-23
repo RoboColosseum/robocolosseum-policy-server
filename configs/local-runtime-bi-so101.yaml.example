@@ -37,6 +37,12 @@ backend:
       # NOT verified on a real rig. Check before a trial: docs/bi-so101.md.
       # joint_sign: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
       # joint_zero_deg: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+# Optional: fetch LLM keys from a central key server instead of the Client (docs/key-server.md).
+# key_server:
+#   url: http://<key-device>:9180
+#   device_id: so101-station-1
+#   secret_file: ~/.config/colosseum/key.secret  # chmod 600
+#   timeout_s: 10
 models:
   # Every descriptor field except control_hz must match the Router registration exactly.
   - name: claude-fable-5-2
