@@ -80,6 +80,64 @@ def create_backend(options: Mapping[str, Any]) -> "InspectAgentBackend":
     return InspectAgentBackend(options)
 
 
+def _extract_numeric_args(value: Any, prefix: str = "") -> dict[str, Any]:
+    """Collect finite numeric leaves from tool call arguments for recording evidence."""
+    result: dict[str, Any] = {}
+    if isinstance(value, Mapping):
+        for key, child in value.items():
+            name = f"{prefix}.{key}" if prefix else str(key)
+            result.update(_extract_numeric_args(child, name))
+        return result
+    if isinstance(value, bool):
+        return result
+    try:
+        array = np.asarray(value)
+    except (TypeError, ValueError):
+        return result
+    if array.dtype.kind not in "fiu" or not array.size or array.ndim > 4:
+        return result
+    if not np.isfinite(array).all():
+        raise ValueError("non-finite numeric tool argument")
+    result[prefix or "value"] = array.tolist()
+    return result
+
+
+def _act_with_recording(agent: Any, observation: Any):
+    """Preserve authored numeric LLM tool targets before tool interpolation/validation."""
+    delegate = getattr(agent, "_toolset", None)
+    if not callable(getattr(delegate, "execute", None)):
+        return agent.act(observation), None
+    calls: list[dict[str, Any]] = []
+
+    class _RecordingToolset:
+        def __getattr__(self, name: str):
+            return getattr(delegate, name)
+
+        def execute(self, call, current):
+            try:
+                arguments = json.loads(call.arguments)
+            except (ValueError, TypeError):
+                arguments = {}
+            try:
+                numeric_args = _extract_numeric_args(arguments)
+            except Exception:
+                numeric_args = {}  # Preserve the delegate's normal invalid-call correction.
+            result = delegate.execute(call, current)
+            calls.append({
+                "tool": call.name,
+                "accepted": not bool(getattr(result, "error", None)),
+                "numeric_arguments": numeric_args,
+            })
+            return result
+
+    agent._toolset = _RecordingToolset()
+    try:
+        chunk = agent.act(observation)
+    finally:
+        agent._toolset = delegate
+    return chunk, calls
+
+
 class InspectAgentBackend:
     """One isolated agent per exclusive runtime session, with bounded actions."""
 
@@ -386,12 +444,14 @@ class InspectAgentBackend:
         obs = Observation(images=images, state={"joint_pos": position,
                           **({'eef_state': eef_state} if self.eef_mode else {})},
                           instruction=observation.instruction, extra={"env_step": observation.control_step})
-        chunk = self.agent.act(obs)
+        chunk, tool_calls = _act_with_recording(self.agent, obs)
         # Snapshot before stop substitution, bounds checks, gripper mapping and truncation.
         try:
             self.recording_evidence['blocks'] = [dict(id=str(observation.control_step),
                 values=[np.asarray(action.data).tolist() for action in chunk.actions],
                 source='agent_action_before_validation_and_stop_substitution')]
+            if tool_calls is not None:
+                self.recording_evidence['tool_calls'] = tool_calls
         except Exception:
             self.recording_evidence = None
         if chunk.meta.get("request_stop") or any(action.meta.get("request_stop") for action in chunk.actions):
@@ -495,11 +555,23 @@ class InspectAgentBackend:
             self.bound = True
         if self.hold_target is not None:
             self.last_step = observation.control_step
+            if self.recording_evidence is not None:
+                self.recording_evidence['execution'] = dict(
+                    kind='hold', source_block=None, hold_command=True,
+                    hold_target=self.hold_target.tolist(), stop_reason=self.stop_reason)
             return np.zeros((1, 7), dtype=np.float32)
         obs = Observation(images=images,
             state={"joint_pos": np.r_[joints, gripper], "eef_state": eef, "eef_quat_wxyz": quat},
             instruction=observation.instruction, extra={"env_step": observation.control_step})
-        chunk = self.agent.act(obs)
+        chunk, tool_calls = _act_with_recording(self.agent, obs)
+        try:
+            self.recording_evidence['blocks'] = [dict(id=str(observation.control_step),
+                values=[np.asarray(action.data).tolist() for action in chunk.actions],
+                source='agent_action_before_validation_and_stop_substitution')]
+            if tool_calls is not None:
+                self.recording_evidence['tool_calls'] = tool_calls
+        except Exception:
+            self.recording_evidence = None
         if chunk.meta.get("request_stop") or any(action.meta.get("request_stop") for action in chunk.actions):
             meta = next((a.meta for a in chunk.actions if a.meta.get("request_stop")), chunk.meta)
             self.stop_reason = meta.get("stop_reason", "give_up")
@@ -509,6 +581,10 @@ class InspectAgentBackend:
             self.stop_detail = str(meta.get("stop_detail", ""))
             self.hold_target = np.zeros(7, dtype=np.float32)
             self.last_step = observation.control_step
+            if self.recording_evidence is not None:
+                self.recording_evidence['execution'] = dict(
+                    kind='hold', source_block=None, hold_command=True,
+                    hold_target=self.hold_target.tolist(), stop_reason=self.stop_reason)
             return self.hold_target[None, :].copy()
         if chunk.control_hz is not None and chunk.control_hz != self.model.control_hz:
             raise ValueError("agent returned a different control frequency")
@@ -518,6 +594,10 @@ class InspectAgentBackend:
             raise ValueError("agent returned invalid SO101 EEF trajectory")
         self.last_step = observation.control_step
         self.last_actions = actions.astype(np.float32)
+        if self.recording_evidence is not None:
+            self.recording_evidence['execution'] = dict(
+                kind='prefix', source_block=str(observation.control_step),
+                rows=list(range(len(self.last_actions))))
         return self.last_actions.copy()
 
     def _hold(self, joints, control_step):
@@ -528,6 +608,10 @@ class InspectAgentBackend:
         regular agent actions retain their per-step guards.
         """
         self.last_step = control_step
+        if self.recording_evidence is not None:
+            self.recording_evidence['execution'] = dict(
+                kind='hold', source_block=None, hold_command=True,
+                hold_target=self.hold_target.tolist(), stop_reason=self.stop_reason)
         return self.hold_target[None, :].copy()
 
     async def end_session(self):
