@@ -134,3 +134,52 @@ async def test_multiblock_and_terminal_evidence_cross_real_loopback_websocket(tm
             terminal=pb.RelayFrame.FromString(await ws.recv())
             assert json.loads(terminal.payload)['recording_drain']['execution']['kind']=='unused_terminal'
             await ws.send(pb.RelayFrame(protocol_version=1,type=pb.SESSION_CLOSE,session_id='raw').SerializeToString())
+
+
+def test_llm_tool_calls_and_hold_target_are_recorded_in_evidence(inspect_types, monkeypatch):
+    import json
+    import colosseum_policy_server.backends.inspect_agent as current
+
+    raw = np.full((3, 14), .01)
+    chunk = NS(actions=[NS(data=row.tolist(), meta={}) for row in raw], meta={}, control_hz=30)
+
+    class FakeToolset:
+        def execute(self, call, current_state):
+            if call.name == 'bad_tool':
+                return NS(error='invalid')
+            return NS(error=None)
+
+    class FakeAgent:
+        def __init__(self):
+            self._toolset = FakeToolset()
+
+        def act(self, observation):
+            self._toolset.execute(NS(name='move_joints', arguments=json.dumps({'target': [0.1, 0.2], 'flag': True})), None)
+            self._toolset.execute(NS(name='bad_tool', arguments='{not-json'), None)
+            return chunk
+
+    obj = agent(InspectAgentBackend, chunk, monkeypatch, current)
+    fake_agent = FakeAgent()
+    original_toolset = fake_agent._toolset
+    obj.agent = fake_agent
+
+    result = obj._infer(NS(instruction='offline', control_step=0, sensors=[]))
+    assert result.shape == (2, 14)
+    assert fake_agent._toolset is original_toolset
+    evidence = obj.recording_evidence
+    assert json.loads(json.dumps(evidence, allow_nan=False)) == evidence
+    assert evidence['tool_calls'] == [
+        {'tool': 'move_joints', 'accepted': True, 'numeric_arguments': {'target': [0.1, 0.2]}},
+        {'tool': 'bad_tool', 'accepted': False, 'numeric_arguments': {}},
+    ]
+
+    stop_chunk = NS(actions=[NS(data=raw[0].tolist(), meta={})], meta={'request_stop': True, 'stop_reason': 'done'}, control_hz=30)
+    obj.agent = NS(act=lambda observation: stop_chunk)
+    obj._infer(NS(instruction='offline', control_step=1, sensors=[]))
+    assert obj.recording_evidence['execution']['kind'] == 'hold'
+    assert obj.recording_evidence['execution']['hold_command'] is True
+    assert obj.recording_evidence['execution']['stop_reason'] == 'done'
+    assert len(obj.recording_evidence['execution']['hold_target']) == 14
+    obj._infer(NS(instruction='offline', control_step=2, sensors=[]))
+    assert obj.recording_evidence['blocks'] == []
+    assert obj.recording_evidence['execution']['hold_command'] is True
