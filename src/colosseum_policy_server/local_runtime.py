@@ -306,6 +306,10 @@ class LocalPolicyRuntime:
                                 request.pop("api_key", None)
                             if provider is not None:
                                 meter = self._attach_usage(run_id, model, provider, key_last4)
+                    except KeyServerError as exc:  # its text is fixed, and never holds a key or the secret
+                        print(traceback.format_exc(), flush=True)
+                        await self._error(ws, run_id, "MODEL_START_FAILED", f"No LLM key: {exc}")
+                        return
                     except Exception:
                         print(traceback.format_exc(), flush=True)
                         await self._error(ws, run_id, "MODEL_START_FAILED", "Model startup failed")

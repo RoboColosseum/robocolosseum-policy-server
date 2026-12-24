@@ -523,6 +523,8 @@ async def test_failed_fetch_stops_the_trial_before_the_backend_starts(server, tm
     backend = Backend()
     ws, _ = await trial(tmp_path, backend, config)
     assert [error_code(message) for message in ws.sent] == ['MODEL_START_FAILED']
+    reason = pb.Error.FromString(pb.RelayFrame.FromString(ws.sent[0]).payload).message
+    assert reason.startswith('No LLM key: key server: ')  # the Client shows it to the operator
     assert backend.started == [] and backend.ended
     output = ''.join(capsys.readouterr())
     failed = next(event for event in events(output) if event['event'] == 'key_fetch_failed')
