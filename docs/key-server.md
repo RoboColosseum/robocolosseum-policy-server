@@ -55,6 +55,13 @@ The Policy Server asks for the model's registered `name` and the provider that i
 The key server holds one key per provider. It must be valid for the endpoint the model is configured
 to call: a relay key for a relay URL, or a key for the matching region.
 
+## Only offering models that can run
+
+`python -m colosseum_policy_server.key_status --config <runtime config>` says which of the config's LLMs have an
+enabled key on the key server, without fetching any. The Client's eval GUI runs it before each evaluation and leaves out
+providers whose key is missing or paused, so the Router does not assign their models. To take a provider out of
+evaluations on every workstation, pause its key on the key server. The key server must support `/v1/providers`.
+
 ## When a key cannot be fetched
 
 The trial stops with `MODEL_START_FAILED` before the robot moves. The Policy Server never falls back
