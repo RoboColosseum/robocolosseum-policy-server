@@ -281,7 +281,7 @@ class InspectAgentBackend:
                     else "chat" if endpoint == "antigravity"
                     else settings.get("api_format", wires[identity.netloc]))
             self.agent = factory(model=api_model if typed else f"{identity.netloc}/{identity.path.lstrip('/')}",
-                                 wire=wire, wire_capture=False, **kwargs)
+                                 wire=wire, wire_capture=bool(settings.get("wire_capture", False)), **kwargs)
             if typed and not account and urlsplit(kwargs["base_url"]).hostname != "api.openai.com":
                 # Pinned Inspect enables explicit GPT cache breakpoints by model
                 # name alone. Relays may reject them; keep stateless full history.
@@ -306,6 +306,8 @@ class InspectAgentBackend:
                     capture=getattr(self.agent, "_capture", None))
                 if hasattr(http_client, "close"):
                     http_client.close()
+            if getattr(self.agent, "_capture", None) is not None:
+                self.agent.on_trial_start("trial", 0, str(self.log_dir), self.log_id)
         except Exception:
             if "transport" in kwargs:
                 kwargs["transport"].close()
