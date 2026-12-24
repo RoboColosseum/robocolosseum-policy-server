@@ -6,6 +6,7 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 
 ### Added
 - Optional `key_server` section in the local runtime config. The Policy Server then fetches the LLM provider key from a central key server at the start of each LLM trial, over an AES-256-GCM encrypted exchange, instead of using the key the Client sends. It reports the trial's token totals when the trial ends, and a model call that the provider refuses at once. See [`docs/key-server.md`](docs/key-server.md).
+- `python -m colosseum_policy_server.key_status` lists which configured LLMs have an enabled key on the key server.
 
 ### Changed
 - Inference failures report where they happened (`MODEL_UPLOAD_TIMEOUT`, `MODEL_ACTIONS_REJECTED`, ...; see the README) instead of `INFERENCE_FAILED: Local inference failed`.

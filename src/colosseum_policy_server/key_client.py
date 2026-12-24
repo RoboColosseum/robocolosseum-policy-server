@@ -33,6 +33,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 KEY_PATH = '/v1/key'
 USAGE_PATH = '/v1/usage'
 FAILURE_PATH = '/v1/failure'
+PROVIDERS_PATH = '/v1/providers'
 PROVIDERS = frozenset({'openai', 'xai', 'anthropic', 'google', 'alibaba', 'moonshot', 'openrouter'})
 SECRET_BYTES = 32
 NONCE_BYTES = 12
@@ -55,6 +56,7 @@ REASONS = {
     'rate_limited': 'too many requests from this device; wait a minute',
     'replay': 'the key server has already seen this request',
     'bad_request': 'the key server rejected a field of the request',
+    'outdated': 'the key server is too old to say which keys are enabled; update it',
     'unknown_provider': 'no key server provider matches this model and its llm_endpoint',
 }
 # Codes only the server decides; anything else it sends is reported as bad_reply.
@@ -302,6 +304,20 @@ async def fetch_key(config: KeyServerConfig, *, provider: str, model: str, run_i
     if not isinstance(api_key, str) or not api_key.strip() or not api_key.isprintable():
         raise KeyServerError('bad_reply', 'no usable key')
     return api_key
+
+
+async def fetch_providers(config: KeyServerConfig) -> dict[str, bool]:
+    """Every provider that has a key on the key server, and whether that key is active. Fetches no key."""
+    try:
+        answer = await _exchange(config, PROVIDERS_PATH, {'hostname': _printable(socket.gethostname(), 100)})
+    except KeyServerError as exc:
+        if exc.code == 'bad_reply' and 'HTTP 404' in str(exc):  # no such path: not an encrypted reply
+            raise KeyServerError('outdated') from None
+        raise
+    providers = answer.get('providers')
+    if not isinstance(providers, dict) or not all(type(active) is bool for active in providers.values()):
+        raise KeyServerError('bad_reply', 'no provider list')
+    return {name: active for name, active in providers.items() if name in PROVIDERS}
 
 
 async def report_usage(config: KeyServerConfig, *, provider: str, model: str, run_id: str,

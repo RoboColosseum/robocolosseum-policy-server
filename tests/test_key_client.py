@@ -657,3 +657,35 @@ async def test_older_key_server_costs_one_log_line(server, tmp_path, capsys, mon
     assert [event.pop('time', None) is not None for event in failed] == [True]
     assert failed == [{'event': 'failure_report_failed', 'run_id': 'run', 'model': 'claude-test',
                        'reason': 'bad_reply', 'status': 401}]
+
+
+# ------------------------------------------------------------------- which keys are enabled
+def status_config(server, *models):
+    from types import SimpleNamespace
+    models = [LocalModel.from_mapping(m) if isinstance(m, dict) else m for m in models]
+    return SimpleNamespace(key_server=settings(server.url), backend_options={}, models={m.name: m for m in models})
+
+
+async def test_key_status_names_each_llm_without_fetching_a_key(server):
+    from types import SimpleNamespace as Model
+    from colosseum_policy_server.key_status import key_status
+    server.reply = lambda path, request: (200, {'providers': {'anthropic': True, 'google': False, 'new': True}})
+    config = status_config(server, *(Model(name=n, model_type=t, backend_options=o) for n, t, o in (
+        ('claude-test', 'llm', {}), ('gemini-test', 'llm', {}), ('kimi-test', 'llm', {'llm_endpoint': 'openrouter'}),
+        ('unknown', 'llm', {}), ('act', 'vla', {}))))
+    assert await key_status(config) == {'models': {
+        'claude-test': {'provider': 'anthropic', 'status': 'enabled'},
+        'gemini-test': {'provider': 'google', 'status': 'paused'},
+        'kimi-test': {'provider': 'openrouter', 'status': 'no_key'},
+        'unknown': {'provider': '', 'status': 'no_key'}}}
+    assert [path for path, _ in server.requests] == ['/v1/providers']
+
+
+async def test_key_status_reports_an_old_or_refusing_key_server(server):
+    from colosseum_policy_server.key_status import key_status
+    server.raw = lambda path, envelope: (404, {}, b'Not Found')
+    assert 'too old' in (await key_status(status_config(server)))['error']
+    server.raw = lambda path, envelope: (401, {}, b'{"error": "unauthorized"}')
+    assert 'refused this device' in (await key_status(status_config(server)))['error']
+    server.raw, server.reply = None, lambda path, request: (200, {'providers': {'openai': 'yes'}})
+    assert 'error' in await key_status(status_config(server))
