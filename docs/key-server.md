@@ -58,7 +58,8 @@ to call: a relay key for a relay URL, or a key for the matching region.
 ## When a key cannot be fetched
 
 The trial stops with `MODEL_START_FAILED` before the robot moves. The Policy Server never falls back
-to the Client's key. Its terminal shows a `key_fetch_failed` event with one of these reasons:
+to the Client's key. The Client shows the reason, and the Policy Server's terminal shows a
+`key_fetch_failed` event with one of these:
 
 | `reason` | Meaning |
 |---|---|

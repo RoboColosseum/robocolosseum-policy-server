@@ -523,6 +523,8 @@ async def test_failed_fetch_stops_the_trial_before_the_backend_starts(server, tm
     backend = Backend()
     ws, _ = await trial(tmp_path, backend, config)
     assert [error_code(message) for message in ws.sent] == ['MODEL_START_FAILED']
+    reason = pb.Error.FromString(pb.RelayFrame.FromString(ws.sent[0]).payload).message
+    assert reason.startswith('No LLM key: key server: ')  # the Client shows it to the operator
     assert backend.started == [] and backend.ended
     output = ''.join(capsys.readouterr())
     failed = next(event for event in events(output) if event['event'] == 'key_fetch_failed')
@@ -652,5 +654,6 @@ async def test_older_key_server_costs_one_log_line(server, tmp_path, capsys, mon
     await runtime.finish_reports()
     assert error_code(ws.sent[-1]) == 'INFERENCE_FAILED'
     failed = [event for event in events(capsys.readouterr().out) if event['event'].startswith('failure')]
+    assert all(event.pop('time') for event in failed)
     assert failed == [{'event': 'failure_report_failed', 'run_id': 'run', 'model': 'claude-test',
                        'reason': 'bad_reply', 'status': 401}]
