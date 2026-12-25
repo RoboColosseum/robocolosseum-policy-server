@@ -174,6 +174,14 @@ its `capx` section and `-capx` models to an existing YAM config. Its
 SAM3 needs no terminal of its own. SO-101 also needs `--extra droid`; see
 [Inspect CaP-X setup](docs/inspect-capx.md).
 
+On bimanual YAM, models named `<llm>-show-harness`, `<llm>-uni-agent` and
+`<llm>-amp1-basic` (Claude or GPT) run training-free agent harnesses from
+harness-bench (Show-Harness, uni-robot-agent, AMP1), each in its own environment
+under `harnesses/`, on bimanual YAM and on SO-101; on SO-101, `<llm>-orah` also runs
+ORAH (Open Robot Agent Harness).
+Once the Router registers their names, it assigns them in A/B evaluations like
+any other LLM policy; see [robot agent harnesses](docs/harnesses.md).
+
 ## Host a Remote Policy Server
 
 Host your models on your own inference machine so evaluators can use your compute

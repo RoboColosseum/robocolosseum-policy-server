@@ -1,0 +1,2 @@
+# One environment per harness (scripts/setup_*_env.sh).
+.venv-*/

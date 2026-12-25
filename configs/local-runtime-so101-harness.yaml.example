@@ -1,0 +1,97 @@
+# SO-101: the four robot agent harnesses (Show-Harness, uni-robot-agent, AMP1 basic, ORAH),
+# and nothing else, for A/B evaluation. See docs/harnesses.md ("On SO-101").
+# Install once, from the repository root (bubblewrap: apt install bubblewrap):
+#   git submodule update --init --depth 1 harnesses/third_party
+#   harnesses/scripts/setup_{show,uni,amp,orah}_env.sh   # only the ones you list below
+host: 127.0.0.1
+port: 8000
+log_dir: local-policy-logs
+start_timeout_seconds: 600
+backend:
+  name: auto
+  options:
+    llm:
+      robot_type: so101
+      # REQUIRED: 5 finite values each, LeRobot calibrated degrees (shoulder_pan, shoulder_lift,
+      # elbow_flex, wrist_flex, wrist_roll). Match the Client's calibrated operating limits.
+      joint_low: null
+      joint_high: null
+      joint_max_step: null
+      gripper_open_value: 1
+      sensors: [head_image, left_image]
+      # Model requests per trial, for every harness (harness-bench used 30). ORAH explores,
+      # saves skills, then makes one inference attempt in a fresh kernel; give it room for both.
+      max_llm_calls: 30
+      log_dir: agent-logs
+    harness:
+      # Every harness runs Claude Fable 5.2 at medium effort, as on YAM.
+      effort: medium
+      # The gripper's largest change per step (0..100); default the SO-101 contract's 5.
+      # gripper_max_step: 5
+      # Each harness's interpreter, relative to the directory the server starts in.
+      # python:
+      #   show_harness: harnesses/.venv-show/bin/python
+      #   uni_agent: harnesses/.venv-uni/bin/python
+      #   amp1_basic: harnesses/.venv-amp/bin/python
+      #   orah: harnesses/.venv-orah/bin/python
+      # Rig measurements (see docs/harnesses.md, "On SO-101"); the defaults are assumptions.
+      # harness_settings:
+      #   show_harness:
+      #     calibration:
+      #       z_floor_m: 0.01              # lowest tool height above the arm base plane (m)
+      #       jaw_open_m: 0.07             # jaw opening at gripper 100 (m)
+      #       mv_fwd: [1, 0, 0]            # base-frame direction of MV_FWD (image bottom)
+      #       mv_left: [0, -1, 0]          # base-frame direction of MV_LEFT (image left)
+      #       overview_rotation_degrees: 0 # turn the overview image so the rules above hold
+      #       wrist_rotation_degrees: 180  # fingertips at the top of the wrist image
+      #   uni_agent:
+      #     min_tool_z_m: 0.0              # table height in the arm's base frame (m)
+      #   orah:
+      #     table_z: 0.0                 # table height in the arm's base frame (m)
+      #     workspace: {radius: [0.12, 0.35], angle: [-60, 60]}
+      #     joint_offsets: {}            # degrees where this arm's zero sits off the URDF's
+      #     home: null                   # degrees; default: the pose each trial starts in
+models:
+  # The Router must register each name with the same name, url, revision, action_space,
+  # action_dim and max_horizon. GPT works too: the same entries with gpt-6-astra-<harness>
+  # and url https://api.openai.com/v1, registered the same way.
+  - name: claude-fable-5-2-show-harness
+    model_type: llm
+    url: https://api.anthropic.com/v1
+    revision: harness-bench-3f04a1e
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101}
+  - name: claude-fable-5-2-uni-agent
+    model_type: llm
+    url: https://api.anthropic.com/v1
+    revision: harness-bench-3f04a1e
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101}
+  - name: claude-fable-5-2-amp1-basic
+    model_type: llm
+    url: https://api.anthropic.com/v1
+    revision: harness-bench-3f04a1e
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101}
+  - name: claude-fable-5-2-orah
+    model_type: llm
+    url: https://api.anthropic.com/v1
+    revision: orah-281f209
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: so101}

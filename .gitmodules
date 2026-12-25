@@ -1,0 +1,12 @@
+[submodule "harnesses/third_party/show-harness"]
+	path = harnesses/third_party/show-harness
+	url = https://github.com/showlab/Show-Harness.git
+[submodule "harnesses/third_party/uni-robot-agent"]
+	path = harnesses/third_party/uni-robot-agent
+	url = https://github.com/Open-RUA/uni-robot-agent
+[submodule "harnesses/third_party/ml-amp"]
+	path = harnesses/third_party/ml-amp
+	url = https://github.com/apple-aiml-research/ml-amp.git
+[submodule "harnesses/third_party/orah"]
+	path = harnesses/third_party/orah
+	url = https://github.com/BY571/ORAH.git

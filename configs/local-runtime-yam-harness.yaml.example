@@ -1,0 +1,80 @@
+# Bimanual YAM: harness-bench's robot agent harnesses (Show-Harness, uni-robot-agent,
+# AMP1 basic), and nothing else, for A/B evaluation. See docs/harnesses.md.
+# Install: build each harness's environment once, from the repository root:
+#   harnesses/scripts/setup_show_env.sh
+#   harnesses/scripts/setup_uni_env.sh    # needs bubblewrap (apt install bubblewrap)
+#   harnesses/scripts/setup_amp_env.sh    # needs bubblewrap
+host: 127.0.0.1
+port: 8000
+log_dir: local-policy-logs
+backend:
+  name: auto
+  options:
+    llm:
+      # The rig contract the harnesses run on.
+      robot_type: yam
+      # REQUIRED: 12 finite values each, left six joints then right six, radians.
+      # Match the Client's calibrated operating limits.
+      joint_low: null
+      joint_high: null
+      joint_max_step: null
+      gripper_open_value: 1
+      sensors: [head_image, left_image, right_image]
+      # LLM calls per trial, for every harness (harness-bench used 30).
+      max_llm_calls: 30
+      log_dir: agent-logs
+    harness:
+      # Every harness runs Claude Fable 5.2 at medium effort (harness-bench's effort).
+      effort: medium
+      # Match the Client's adapter_config.gripper_max_step: each emitted step is limited to it.
+      gripper_max_step: 0.15
+      # Each harness's interpreter, relative to the directory the server starts in.
+      # python:
+      #   show_harness: harnesses/.venv-show/bin/python
+      #   uni_agent: harnesses/.venv-uni/bin/python
+      #   amp1_basic: harnesses/.venv-amp/bin/python
+      # Rig measurements and harness options (see docs/harnesses.md). Show-Harness's
+      # calibration defaults were measured on harness-bench's simulated station; measure
+      # z_floor_m (lowest tool height above the arm base plane) on the rig.
+      # harness_settings:
+      #   show_harness:
+      #     calibration: {z_floor_m: 0.005}
+      #   uni_agent:
+      #     min_tool_z_m: 0.0
+models:
+  # The Router must register each name with the same name, url, revision, action_space,
+  # action_dim and max_horizon. All run Claude Fable 5.2.
+  - name: claude-fable-5-2-show-harness
+    model_type: llm
+    url: https://api.anthropic.com/v1
+    revision: harness-bench-3f04a1e
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: yam
+  - name: claude-fable-5-2-uni-agent
+    model_type: llm
+    url: https://api.anthropic.com/v1
+    revision: harness-bench-3f04a1e
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: yam
+  - name: claude-fable-5-2-amp1-basic
+    model_type: llm
+    url: https://api.anthropic.com/v1
+    revision: harness-bench-3f04a1e
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: yam
+  # GPT works too: the same entries with gpt-6-astra-<harness> and url https://api.openai.com/v1.
