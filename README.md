@@ -159,8 +159,8 @@ On SO-101 and bimanual YAM, models named `<llm>-capx` (Router: `claude-opus-5-5-
 where the LLM writes Python that calls SAM3 segmentation and IK. On YAM it drives
 both arms.
 The `capx` extra installs Inspect Robots and its CaP-X plugin from a pinned
-commit, so nothing else needs installing. It replaces `--extra agent` and still
-runs the tool-calling LLMs in joint mode. On YAM, after installing the SAM3
+commit, so nothing else needs installing. It needs Python 3.11 or newer and also
+runs the tool-calling LLMs. On YAM, after installing the SAM3
 server once as described in [Inspect CaP-X setup](docs/inspect-capx.md):
 
 ```bash
@@ -395,8 +395,7 @@ a rig suffix, set `backend_options.api_model` to the provider's actual model ID.
 Use the Router preparation's `model.name`; the leaderboard `policyId` can have a
 different suffix. If the Router's public URL is a relay, set `backend_options.api_base_url` to the
 official API URL for direct inference. Neither override changes the Router
-identity used by the local runtime. Claude Code account login uses the same
-`api_model` with the official CLI.
+identity used by the local runtime.
 A root Anthropic URL is normalized to `/v1` for the Messages client.
 
 Keys still come from the Client, per trial; no keys belong in this config or

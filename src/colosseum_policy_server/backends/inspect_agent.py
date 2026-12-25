@@ -9,7 +9,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -74,6 +73,15 @@ YAM_EEF_LABELS = tuple(f'{side}_{axis}' for side in ('left', 'right')
 SO101_ROBOTS = {'so101', 'bi_so101'}
 # Robots that need one overhead and two wrist cameras.
 THREE_CAMERA_ROBOTS = {'yam', 'bi_so101'}
+
+
+def stop_request(chunk):
+    """Return ``(reason, detail)`` when the policy ended the trial with this chunk, else None."""
+    if chunk.terminal is None:
+        return None
+    if chunk.terminal.kind not in {"done", "give_up"}:
+        raise ValueError("invalid agent stop reason")
+    return chunk.terminal.kind, chunk.terminal.reason
 
 
 def create_backend(options: Mapping[str, Any]) -> "InspectAgentBackend":
@@ -205,16 +213,14 @@ class InspectAgentBackend:
             kwargs.pop("max_speed_frac", None)
         else:
             kwargs.setdefault("max_llm_calls", 30)
-        auth_method = request.get("auth_method", "api-key")
-        if auth_method not in {"api-key", "claude-code"}:
-            raise ValueError("Unsupported LLM authentication method")
+        if request.get("auth_method", "api-key") != "api-key":
+            raise ValueError("Account logins are not supported: set the provider's key in the Client's llm_api_keys")
         endpoint = settings.get("llm_endpoint", "router")
         if endpoint not in {"router", "official", "antigravity", "openrouter"}:
             raise ValueError("llm_endpoint must be router, official, antigravity or openrouter")
-        account = auth_method == "claude-code"
         # antigravity: the official Antigravity CLI (agy) calls Gemini with the Client's
         # Gemini API key; see agy_client.py.
-        if endpoint == "antigravity" and (not typed or provider != "google" or account):
+        if endpoint == "antigravity" and (not typed or provider != "google"):
             raise ValueError("llm_endpoint antigravity is only valid for gemini-* models with an API key")
         if endpoint == "openrouter" and (not typed or provider not in OPENROUTER_VENDORS):
             raise ValueError("llm_endpoint openrouter is only valid for qwen*, kimi-* and deepseek-* models")
@@ -222,22 +228,7 @@ class InspectAgentBackend:
             raise ValueError("deepseek-* models need llm_endpoint: openrouter")
         if endpoint == "openrouter" and (settings.get("api_base_url") or self.control_mode == "eef_delta_pose"):
             raise ValueError("llm_endpoint openrouter cannot be combined with api_base_url or SO101 EEF")
-        if account:
-            if not typed or provider != "anthropic" or request.get("api_key"):
-                raise ValueError("Claude Code login is only valid for Claude without an API key")
-            # The CLI uses the host's account login; keep API credentials and
-            # alternate-cloud switches out of its environment.
-            kwargs.update(
-                env={key: value for key, value in os.environ.items() if key not in {
-                    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-                    "ANTHROPIC_PROFILE", "ANTHROPIC_FEDERATION_RULE_ID",
-                    "ANTHROPIC_ORGANIZATION_ID", "CLAUDE_CODE_USE_BEDROCK",
-                    "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-                    "CLAUDE_CODE_USE_ANTHROPIC_AWS"}},
-                claude_command=settings.get("claude_command"),
-                claude_timeout_s=settings.get("claude_timeout_s", 120),
-            )
-        elif typed:
+        if typed:
             api_key = request.get("api_key")
             if not isinstance(api_key, str) or not api_key.strip():
                 raise ValueError("Client must supply its API key for this LLM")
@@ -276,13 +267,12 @@ class InspectAgentBackend:
                 kwargs["transport"] = OpenRouterTransport(OPENROUTER_ONLY[provider])
         self.api_base_url = kwargs.get("base_url")
         try:
-            wire = ("claude-code" if account
-                    # AgyClient reads the chat wire's messages (text and image_url parts).
-                    else "chat" if endpoint == "antigravity"
+            # AgyClient reads the chat wire's messages (text and image_url parts).
+            wire = ("chat" if endpoint == "antigravity"
                     else settings.get("api_format", wires[identity.netloc]))
             self.agent = factory(model=api_model if typed else f"{identity.netloc}/{identity.path.lstrip('/')}",
                                  wire=wire, wire_capture=False, **kwargs)
-            if typed and not account and urlsplit(kwargs["base_url"]).hostname != "api.openai.com":
+            if typed and urlsplit(kwargs["base_url"]).hostname != "api.openai.com":
                 # Pinned Inspect enables explicit GPT cache breakpoints by model
                 # name alone. Relays may reject them; keep stateless full history.
                 client = getattr(self.agent, "_client", None)
@@ -292,10 +282,9 @@ class InspectAgentBackend:
             if not isinstance(keep_reasoning, bool):
                 raise ValueError("keep_reasoning must be true or false")
             chat_client = getattr(self.agent, "_client", None)
-            if (keep_reasoning and not account and wire == "chat" and endpoint != "antigravity"
-                    and hasattr(chat_client, "_http")):
+            if wire == "chat" and endpoint != "antigravity" and hasattr(chat_client, "_http"):
                 from .chat_reasoning import ReasoningChatClient
-                self.agent._client = ReasoningChatClient(chat_client)
+                self.agent._client = ReasoningChatClient(chat_client, keep=keep_reasoning)
             if endpoint == "antigravity":
                 # Same agent, prompts, tools and checks; only the model call goes through agy.
                 from .agy_client import AgyClient
@@ -394,20 +383,17 @@ class InspectAgentBackend:
                 source='agent_action_before_validation_and_stop_substitution')]
         except Exception:
             self.recording_evidence = None
-        if chunk.meta.get("request_stop") or any(action.meta.get("request_stop") for action in chunk.actions):
-            meta = next((a.meta for a in chunk.actions if a.meta.get("request_stop")), chunk.meta)
-            self.stop_reason = meta.get("stop_reason", "give_up")
-            if self.stop_reason not in {"done", "give_up"}:
-                raise ValueError("invalid agent stop reason")
+        stop = stop_request(chunk)
+        if stop is not None:
+            self.stop_reason, self.stop_detail = stop
             self.stop_step = observation.control_step
-            self.stop_detail = str(meta.get("stop_detail", ""))
             # Freeze measured joints, not the LLM's proposed stop action. Keep
             # the last executed gripper commands: an obstructed closed
             # gripper's measured width can look open and must not reopen it.
             grip = (gripper > .5).astype(float) if self.robot.binary_gripper else gripper.copy()
-            if self.last_actions is not None:
-                executed = min(observation.control_step - self.last_step, len(self.last_actions))
-                grip = self.last_actions[executed - 1, self.gripper_indices].copy()
+            command = self._last_command(observation.control_step)
+            if command is not None:
+                grip = command[self.gripper_indices]
             self.hold_target = (eef_state.copy() if self.eef_mode else self.robot.pack(joints, grip)).astype(np.float32)
             self.hold_target[self.gripper_indices] = grip
             return self._hold(eef_state if self.eef_mode else joints, observation.control_step)
@@ -428,6 +414,13 @@ class InspectAgentBackend:
             step_limits = self.action_max_step[list(step_indices)]
             delta = actions[:, step_indices] - previous[:, step_indices]
             exceeded = np.abs(delta) > step_limits + 1e-7
+            # Inspect keeps dimensions the LLM did not name at their last command.
+            # The measured state can trail it (gravity sag, a gripper closed on an
+            # object), so repeating that command is not a step.
+            command = self._last_command(observation.control_step)
+            if command is not None:
+                exceeded[0] &= (np.abs(actions[0, step_indices] - command[list(step_indices)])
+                                > step_limits + 1e-7)
         if np.any(exceeded):
             details = '; '.join(
                 f'action_index={row} {self.robot.labels[step_indices[j]]}: '
@@ -500,13 +493,10 @@ class InspectAgentBackend:
             state={"joint_pos": np.r_[joints, gripper], "eef_state": eef, "eef_quat_wxyz": quat},
             instruction=observation.instruction, extra={"env_step": observation.control_step})
         chunk = self.agent.act(obs)
-        if chunk.meta.get("request_stop") or any(action.meta.get("request_stop") for action in chunk.actions):
-            meta = next((a.meta for a in chunk.actions if a.meta.get("request_stop")), chunk.meta)
-            self.stop_reason = meta.get("stop_reason", "give_up")
-            if self.stop_reason not in {"done", "give_up"}:
-                raise ValueError("invalid agent stop reason")
+        stop = stop_request(chunk)
+        if stop is not None:
+            self.stop_reason, self.stop_detail = stop
             self.stop_step = observation.control_step
-            self.stop_detail = str(meta.get("stop_detail", ""))
             self.hold_target = np.zeros(7, dtype=np.float32)
             self.last_step = observation.control_step
             return self.hold_target[None, :].copy()
@@ -519,6 +509,13 @@ class InspectAgentBackend:
         self.last_step = observation.control_step
         self.last_actions = actions.astype(np.float32)
         return self.last_actions.copy()
+
+    def _last_command(self, control_step):
+        """Return a copy of the last action the Client executed, or None before the first."""
+        if self.last_actions is None:
+            return None
+        executed = min(control_step - self.last_step, len(self.last_actions))
+        return self.last_actions[executed - 1].copy()
 
     def _hold(self, joints, control_step):
         """Repeat the latched target until the Client ends the trial.

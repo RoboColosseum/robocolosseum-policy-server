@@ -8,9 +8,9 @@ from types import MethodType
 import numpy as np
 
 
-def _schemas(self):
-    schemas = self._router_original_schemas()
-    move = next(item["function"] for item in schemas if item["function"]["name"] == "move_eef")
+def _eef_target_schema(self):
+    schema = type(self)._eef_target_schema(self)
+    move = schema["function"]
     move["description"] = (
         "Move to an absolute end-effector target in the robot base frame. "
         "Targets may give any of x, y, z in meters, a complete unit quaternion "
@@ -21,13 +21,13 @@ def _schemas(self):
         "Unreachable poses may be rejected by the robot's IK solver."
     )
     move["parameters"]["properties"]["steps"]["description"] = "Number of control steps for this motion."
-    return schemas
+    return schema
 
 
 def _move_eef_target(self, arguments, observation):
     """Convert an absolute target to deltas without a per-step amplitude cap."""
+    from inspect_robots.tools import ToolResult
     from inspect_robots.types import Action
-    from inspect_robots_agent._tools import ToolResult
 
     state = np.asarray(observation.state.get("eef_state"), dtype=np.float64)
     current_quat = np.asarray(observation.state.get("eef_quat_wxyz"), dtype=np.float64)
@@ -93,16 +93,22 @@ def _move_eef_target(self, arguments, observation):
 
 def install_router_eef_tool(agent, max_horizon):
     """Replace Inspect's bounded EEF conversion after binding its LLM policy."""
-    toolset = getattr(agent, "_toolset", None)
-    if toolset is None:
-        # Test doubles supply their own agent; real Inspect policies have a toolset.
-        return
-    if not all(hasattr(toolset, key) for key in ("schemas", "_move_eef_target", "_success", "_max_steps")):
+    from inspect_robots_agent import LLMAgentPolicy
+
+    if not isinstance(agent, LLMAgentPolicy):
+        return  # Test doubles supply their own agent and tools.
+    adapter = agent._adapter
+    control = adapter.control
+    if not all(hasattr(control, key) for key in (
+            "_eef_target_schema", "_move_eef_target", "_success", "_max_steps", "_bounds_text")):
         raise RuntimeError("Installed Inspect EEF tool interface changed")
-    toolset._max_steps = max_horizon
-    toolset._router_original_schemas = toolset.schemas
-    toolset.schemas = MethodType(_schemas, toolset)
-    toolset._move_eef_target = MethodType(_move_eef_target, toolset)
+    control._max_steps = max_horizon
+    # The system prompt quotes this text; the bound action space is a placeholder.
+    control._bounds_text = (f"At most {max_horizon} control steps per call; "
+                            "observe the result before requesting another segment.")
+    control._eef_target_schema = MethodType(_eef_target_schema, control)
+    control._move_eef_target = MethodType(_move_eef_target, control)
+    adapter._tools = None  # Rebuild the cached library around the replacements.
 
 
 def align_router_eef_prompt(agent):

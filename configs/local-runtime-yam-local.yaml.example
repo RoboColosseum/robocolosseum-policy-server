@@ -190,7 +190,7 @@ models:
   # The Router still advertises 14-D joint control; control_mode makes the
   # Client use Inspect EE control (Client: use_local_action_contract: true).
   # llm_endpoint: official sends Client keys to the official OpenAI, xAI,
-  # Anthropic or Google API instead of the Router URL. Claude Code login ignores it.
+  # Anthropic or Google API instead of the Router URL.
   - name: grok-4.7
     model_type: llm
     url: https://api.yhlxj.ai/v1

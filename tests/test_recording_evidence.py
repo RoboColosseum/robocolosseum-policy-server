@@ -71,7 +71,9 @@ def test_llm_original_and_stop_substitution_preserve_existing_control(stop,inspe
     old=baseline('inspect_agent')
     raw=np.full((5,14),.01)
     chunk=NS(actions=[NS(data=row.tolist(),meta={}) for row in raw],
-             meta={'request_stop':True,'stop_reason':'done'} if stop else {},control_hz=30)
+             meta={'request_stop':True,'stop_reason':'done'} if stop else {},control_hz=30,
+             # Inspect Robots 1.0 ends a trial with chunk.terminal; the baseline reads meta.
+             terminal=NS(kind='done',reason='') if stop else None)
     obs=NS(instruction='offline',control_step=0,sensors=[])
     now=agent(InspectAgentBackend,chunk,monkeypatch,current)
     before=agent(old.InspectAgentBackend,chunk,monkeypatch,old)
@@ -86,7 +88,7 @@ def test_llm_original_and_stop_substitution_preserve_existing_control(stop,inspe
 
 def test_invalid_llm_execution_still_raises(inspect_types,monkeypatch):
     import colosseum_policy_server.backends.inspect_agent as module
-    chunk=NS(actions=[NS(data=[1.]*14,meta={})],meta={},control_hz=30)
+    chunk=NS(actions=[NS(data=[1.]*14,meta={})],meta={},control_hz=30,terminal=None)
     obj=agent(InspectAgentBackend,chunk,monkeypatch,module)
     with pytest.raises(ValueError,match='per-step'):
         obj._infer(NS(instruction='offline',control_step=0,sensors=[]))

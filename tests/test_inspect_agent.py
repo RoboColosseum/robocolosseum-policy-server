@@ -135,7 +135,7 @@ async def test_stop_holds_without_more_llm_calls_and_resets(tmp_path, reason, op
 
 
 async def test_stop_keeps_executed_gripper_command(tmp_path):
-    from inspect_robots.types import Action, ActionChunk
+    from inspect_robots.types import Action, ActionChunk, Termination
     backend = InspectAgentBackend(options(tmp_path), agent_factory=factory(lambda r:
         httpx.Response(200, json=response("chat"))))
     item = model()
@@ -143,11 +143,12 @@ async def test_stop_keeps_executed_gripper_command(tmp_path):
     await backend.infer(item, observation())
     # RobotEnv open=0; simulate a two-row plan with open then closed grip.
     backend.last_actions = np.array([[0.] * 8, [0.] * 7 + [1.]], np.float32)
-    backend.agent.act = lambda obs: ActionChunk([Action(np.ones(8),
-        meta={"request_stop": True, "stop_reason": "done"})])
+    backend.agent.act = lambda obs: ActionChunk([Action(np.ones(8))],
+        terminal=Termination("done", "placed"))
     # Measured width remains open because an object obstructs closure.
     held = await backend.infer(item, observation(2))
     assert held[0, 7] == 1 and np.all(held[0, :7] == 0)
+    assert (backend.stop_reason, backend.stop_detail) == ("done", "placed")
     await backend.end_session()
 
 
@@ -439,7 +440,7 @@ async def test_yam_every_provider_through_runtime(tmp_path, provider, name, wire
 
 @pytest.mark.parametrize('reason', ['done', 'give_up'])
 async def test_yam_stop_retains_both_executed_grippers(tmp_path, reason):
-    from inspect_robots.types import Action, ActionChunk
+    from inspect_robots.types import Action, ActionChunk, Termination
     backend = InspectAgentBackend(yam_options(tmp_path), agent_factory=factory(lambda r:
         httpx.Response(200, json=response('chat', 'move_joints',
             {'targets': {'left_joint1': .01}, 'note': 'move'}))))
@@ -448,8 +449,8 @@ async def test_yam_stop_retains_both_executed_grippers(tmp_path, reason):
     await backend.infer(item, yam_observation())
     backend.last_actions = np.zeros((2,14), np.float32)
     backend.last_actions[:, [6,13]] = [[.1,.9],[.8,.2]]
-    backend.agent.act = lambda obs: ActionChunk([Action(np.zeros(14),
-        meta={'request_stop': True, 'stop_reason': reason})])
+    backend.agent.act = lambda obs: ActionChunk([Action(np.zeros(14))],
+        terminal=Termination(reason))
     held = await backend.infer(item, yam_observation(1))
     np.testing.assert_allclose(held[0,[6,13]], [.1,.9])
     backend.agent.act = lambda obs: pytest.fail('Holding must not call the LLM again')
@@ -466,6 +467,27 @@ async def test_yam_stop_retains_both_executed_grippers(tmp_path, reason):
     obs.state['joint_position'].data = values.tobytes()
     with pytest.raises(ValueError, match='outside the configured rig bounds'):
         await backend.infer(item, obs)
+    await backend.end_session()
+
+
+async def test_yam_accepts_repeating_the_last_command_when_the_arm_lags_it(tmp_path):
+    from inspect_robots.types import Action, ActionChunk
+    backend = InspectAgentBackend(yam_options(tmp_path), agent_factory=factory(lambda r:
+        httpx.Response(200, json=response('chat', 'move_joints',
+            {'targets': {'left_joint1': .01}, 'note': 'move'}))))
+    item = yam_model()
+    await backend.start_session(item, {'run_id': 'yam', 'api_key': 'test', 'robot_type': 'yam'})
+    await backend.infer(item, yam_observation())
+    # joint2 was commanded to .05 but sags to the measured 0: more than its .02 limit.
+    backend.last_actions = np.zeros((1, 14), np.float32)
+    backend.last_actions[0, 1] = .05
+    held = np.zeros(14)
+    held[1] = .05
+    backend.agent.act = lambda obs: ActionChunk([Action(held)])
+    np.testing.assert_allclose((await backend.infer(item, yam_observation(1)))[0], held)
+    held[1] = .08
+    with pytest.raises(ValueError, match='per-step'):
+        await backend.infer(item, yam_observation(2))
     await backend.end_session()
 
 

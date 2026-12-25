@@ -30,7 +30,7 @@ The Client must send `robot_type: bi_so101`.
 
 ## Install
 
-Python 3.11 or newer (Dream's IK needs it; the LLM agents alone run on 3.10),
+Python 3.11 or newer (Dream's IK and the LLM agents need it),
 Git and [`uv`](https://docs.astral.sh/uv/). On the computer that hosts the Policy
 Server:
 

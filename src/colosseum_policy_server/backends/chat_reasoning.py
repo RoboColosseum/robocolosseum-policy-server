@@ -1,14 +1,14 @@
-"""Keep a thinking model's reasoning on each assistant turn of a Chat Completions conversation.
+"""Decide whether reasoning stays on each assistant turn of a Chat Completions conversation.
 
 Kimi K3.1 Pro always thinks, and Moonshot refuses a request whose earlier assistant tool-call
 turns lost their ``reasoning_content``. Qwen4 (Alibaba's Qwen Cloud) thinks by default and
-also expects its reasoning passed back as-is (``preserve_thinking``). Inspect's chat client keeps
-only ``content`` and ``tool_calls`` of each reply, so this wrapper records the reply's reasoning
-fields from the HTTP response and appends them to the message the agent stores in its history.
+also expects its reasoning passed back as-is (``preserve_thinking``). Inspect's chat client sends
+every provider's reasoning back, so this wrapper rebuilds the message the agent stores in its
+history: with the reply's reasoning fields for these models, without them for the others.
 Through OpenRouter the reasoning comes as ``reasoning_details``, which goes back unmodified.
 
-It also reads the reply's token usage (``prompt_tokens`` / ``completion_tokens`` and cached
-prompt tokens) into the agent's usage keys, which the chat client leaves empty.
+It also adds the cached prompt tokens Moonshot reports at the top level of ``usage``, which the
+chat client does not read.
 """
 from __future__ import annotations
 
@@ -46,13 +46,14 @@ def _usage(payload: Any) -> dict[str, int] | None:
 
 
 class ReasoningChatClient:
-    """Wraps Inspect's ``ChatClient``; same ``complete()``, reasoning kept on each reply."""
+    """Wraps Inspect's ``ChatClient``; same ``complete()``, reasoning kept only when ``keep``."""
 
-    def __init__(self, inner: Any) -> None:
+    def __init__(self, inner: Any, *, keep: bool = True) -> None:
         http = getattr(inner, '_http', None)
         if http is None or not hasattr(inner, 'complete'):
             raise ValueError('reasoning passthrough needs the Chat Completions client')
         self._inner = inner
+        self._keep = keep
         self._reply: dict[str, Any] | None = None
         http.event_hooks.setdefault('response', []).append(self._record)
 
@@ -75,9 +76,9 @@ class ReasoningChatClient:
         except (KeyError, IndexError, TypeError):
             choice = {}
         reasoning = {name: choice[name] for name in REASONING_FIELDS
-                     if isinstance(choice.get(name), (str, list)) and choice[name]}
+                     if self._keep and isinstance(choice.get(name), (str, list)) and choice[name]}
         return ReasoningMessage(content=message.content, tool_calls=message.tool_calls,
-                                usage=message.usage if message.usage is not None else _usage(reply),
+                                usage={**(_usage(reply) or {}), **(message.usage or {})} or None,
                                 reasoning=reasoning)
 
     def close(self) -> None:

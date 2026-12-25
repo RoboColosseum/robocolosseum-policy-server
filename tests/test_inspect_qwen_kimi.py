@@ -129,6 +129,22 @@ async def test_qwen_needs_the_clients_key(tmp_path):
         await backend.start_session(item, {"run_id": "r1"})
 
 
+async def test_top_level_cached_tokens_reach_the_trial_log(tmp_path):
+    def handler(request):
+        body = reply(0)
+        body["usage"] = dict(prompt_tokens=100, completion_tokens=20, cached_tokens=64)
+        return httpx.Response(200, json=body)
+    backend = InspectAgentBackend(options(tmp_path), agent_factory=lambda **kwargs: LLMAgentPolicy(
+        **kwargs, transport=httpx.MockTransport(handler)))
+    item = model(*KIMI[:2])
+    await backend.start_session(item, {"api_key": "k", "run_id": "r1"})
+    await backend.infer(item, observation(0))
+    await backend.end_session()
+    [log] = [json.loads(path.read_text()) for path in tmp_path.glob("*.json")]
+    usage = log["metadata"]["llm_usage"]
+    assert (usage["input_tokens"], usage["cache_read_input_tokens"]) == (100, 64)
+
+
 def test_usage_is_read_from_the_reply():
     from colosseum_policy_server.backends.chat_reasoning import _usage
     assert _usage(reply(0)) == {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 64}
