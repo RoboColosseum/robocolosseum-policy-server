@@ -16,8 +16,8 @@ class AutoBackend:
             from .dreamlabs import DreamLabsBackend
             from ..model_adapters.robots import session_robot
             robot = session_robot(model, request, self.options)
-            if model.model_type != 'vla' or robot not in {'yam', 'bi_so101'}:
-                raise ValueError('Dream Labs requires a bimanual YAM or bimanual SO101 VLA session')
+            if model.model_type != 'vla' or robot not in {'yam', 'bi_so101', 'franka'}:
+                raise ValueError('Dream Labs requires a bimanual YAM, bimanual SO101 or Franka VLA session')
             self.active = DreamLabsBackend({**shared, **self.options.get('dreamlabs', {}), 'robot_type': robot})
             await self.active.start_session(model, request)
         elif is_capx(model):
@@ -35,6 +35,14 @@ class AutoBackend:
         if self.active is None:
             raise RuntimeError('Model session is not prepared')
         return await self.active.infer(model, observation)
+
+    @property
+    def recording_evidence(self):
+        return getattr(self.active, 'recording_evidence', None)
+
+    async def drain_recording(self):
+        drain = getattr(self.active, 'drain_recording', None)
+        return await drain() if drain is not None else None
 
     @property
     def control_mode(self):

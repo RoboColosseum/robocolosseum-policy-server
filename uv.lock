@@ -397,7 +397,7 @@ wheels = [
 
 [[package]]
 name = "colosseum-policy-server"
-version = "0.2.0"
+version = "1.0.1"
 source = { editable = "." }
 dependencies = [
     { name = "async-timeout", marker = "python_full_version < '3.11'" },

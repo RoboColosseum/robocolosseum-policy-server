@@ -82,7 +82,7 @@ def test_auto_rejects_a_client_of_another_robot(robot):
 def test_auto_rejects_dream_on_single_so101():
     config, model = dream_model()
     model = model.__class__(**{**model.__dict__, 'backend_options': {'backend': 'dreamlabs', 'robot_type': 'so101'}})
-    with pytest.raises(ValueError, match='bimanual YAM or bimanual SO101'):
+    with pytest.raises(ValueError, match='bimanual YAM, bimanual SO101 or Franka'):
         asyncio.run(AutoBackend(config.backend_options).start_session(model, {'robot_type': 'so101'}))
 
 
