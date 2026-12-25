@@ -1,4 +1,5 @@
-# Bimanual SO-ARM101 (robot_type bi_so101): the frontier LLMs and Dream-1.
+# Bimanual SO-ARM101 (robot_type bi_so101): the frontier LLMs (Claude, GPT, Gemini, Qwen, Kimi, DeepSeek)
+# and Dream-1.
 # Setup, credentials and start: docs/bi-so101.md.
 # LLM API keys come from the Client for each trial; never put them here.
 # Dream-1's key is read by the dream client from DREAM_API_KEY or ~/.dreamlabs/credentials.
@@ -51,7 +52,8 @@ models:
     backend_options:
       robot_type: bi_so101
       api_auth: bearer
-  - name: gpt-6-2-astra
+  # GPT-6.3 Astra replaced GPT-6.2 Astra for new evaluations on 12 Dec 2026.
+  - name: gpt-6-3-astra
     model_type: llm
     runtime_profile: inspect-agent-v1
     url: https://api.yhlxj.ai/v1
@@ -78,6 +80,48 @@ models:
     backend_options:
       robot_type: bi_so101
       llm_endpoint: antigravity
+  # Qwen (Alibaba's Qwen Cloud, Client key llm_api_keys.alibaba) and Kimi (Moonshot AI, llm_api_keys.moonshot).
+  # url and revision only identify the model. To call them through OpenRouter instead, add
+  # llm_endpoint: openrouter and give the Client only llm_api_keys.openrouter (docs/inspect-agent.md).
+  - name: qwen4-35b-a3b
+    model_type: llm
+    runtime_profile: inspect-agent-v1
+    url: https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 12
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: bi_so101
+  - name: kimi-k3.1-pro
+    model_type: llm
+    runtime_profile: inspect-agent-v1
+    url: https://api.moonshot.ai/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 12
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: bi_so101
+  # DeepSeek runs only through OpenRouter, pinned to DeepSeek's own servers, with the Client's
+  # OpenRouter key (llm_api_keys.openrouter). The url only identifies the model.
+  - name: deepseek-v4.1-flash-1017
+    model_type: llm
+    runtime_profile: inspect-agent-v1
+    url: https://openrouter.ai/api/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 12
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: bi_so101
+      llm_endpoint: openrouter
   # Dream-1 runs on Dream Labs' API: no local GPU. On this robot it needs Dream's IK
   # library as well as the dreamlabs extra (docs/bi-so101.md).
   - name: dream-1
