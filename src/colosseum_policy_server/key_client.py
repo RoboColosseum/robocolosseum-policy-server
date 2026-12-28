@@ -34,7 +34,11 @@ KEY_PATH = '/v1/key'
 USAGE_PATH = '/v1/usage'
 FAILURE_PATH = '/v1/failure'
 PROVIDERS_PATH = '/v1/providers'
-PROVIDERS = frozenset({'openai', 'xai', 'anthropic', 'google', 'alibaba', 'moonshot', 'openrouter'})
+PROVIDERS = frozenset({'openai', 'xai', 'anthropic', 'google', 'alibaba', 'moonshot', 'openrouter', 'dream'})
+PLACEHOLDER = 'from-key-server'  # what the eval GUI sends when it has no key of its own to offer
+# Failures after which a key kept on this workstation is used. Not when the key is paused or this device is refused:
+# those are how the key server switches a provider or a workstation off.
+LOCAL_KEY_CODES = frozenset({'unreachable', 'timeout', 'no_key'})
 SECRET_BYTES = 32
 NONCE_BYTES = 12
 MAX_REPLY_BYTES = 64 * 1024
@@ -186,8 +190,15 @@ def read_secret_file(path: str) -> bytes:
 
 
 # ------------------------------------------------------------------- provider
+def is_dream(model: Any) -> bool:
+    """Whether the model runs on Dream Labs' API: not an LLM, but it needs a provider key too."""
+    return model.backend_options.get('backend') == 'dreamlabs'
+
+
 def key_provider(model: Any, backend_options: Mapping[str, Any]) -> str:
-    """Name the provider whose key this LLM session needs, as its backend will choose it."""
+    """Name the provider whose key this session needs, as its backend will choose it."""
+    if is_dream(model):
+        return 'dream'
     from .backends.inspect_agent import LLM_PROVIDERS
     from .backends.inspect_capx import PROVIDERS as CAPX_PROVIDERS, is_capx
 

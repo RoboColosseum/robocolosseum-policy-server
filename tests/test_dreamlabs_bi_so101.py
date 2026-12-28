@@ -204,6 +204,7 @@ async def test_infer_plays_dream_rows_in_client_units(fake_dream, monkeypatch):
     # The retry loop imports the SDK's error types; the fake SDK has none.
     monkeypatch.setitem(sys.modules, 'dream.errors', SimpleNamespace(
         DreamProtocolError=type('DreamProtocolError', (Exception,), {}),
+        DreamAuthError=type('DreamAuthError', (Exception,), {}),
         DreamSessionExpired=type('DreamSessionExpired', (Exception,), {})))
     _, model = dream_model()
     backend = dreamlabs.DreamLabsBackend({'checkpoint': 'dreamlabs/dream-1-beta', 'hold_asks': 0,
@@ -267,6 +268,7 @@ async def test_a_blocked_arm_does_not_hold_back_the_other(fake_dream, monkeypatc
     monkeypatch.setattr(dreamlabs, '_jpeg', lambda rgb: 'jpeg')
     monkeypatch.setitem(sys.modules, 'dream.errors', SimpleNamespace(
         DreamProtocolError=type('DreamProtocolError', (Exception,), {}),
+        DreamAuthError=type('DreamAuthError', (Exception,), {}),
         DreamSessionExpired=type('DreamSessionExpired', (Exception,), {})))
     _, model = dream_model()
     backend = dreamlabs.DreamLabsBackend({'checkpoint': 'dreamlabs/dream-1-beta', 'hold_asks': 0,

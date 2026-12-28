@@ -2,8 +2,8 @@
 
 By default the Client sends the LLM provider key with each trial
 ([Client-owned API keys](inspect-agent.md#client-owned-api-keys-byok)). With a key server, the
-Policy Server fetches the key from one central device at the start of each LLM trial instead, so
-workstations do not store provider keys. When the trial ends it reports the trial's token totals. If
+Policy Server fetches the key from one central device at the start of each LLM or Dream-1 trial instead, so
+workstations need not store provider keys. When the trial ends it reports the trial's token totals. If
 the provider refuses a model call, it tells the key server at once.
 
 ## Set up a workstation
@@ -31,13 +31,13 @@ others can access, and a secret that is not exactly 32 bytes of URL-safe base64.
 changing the secret.
 
 The Client is unchanged. It still needs an entry in `llm_api_keys` for each provider, because that is
-how the Router learns which LLMs it may assign. The Policy Server discards the value the Client sends
-for these trials, so it can be a placeholder.
+how the Router learns which LLMs it may assign. The value can be the placeholder
+`from-key-server`. A real key is only used as described under [Local keys](#local-keys).
 
 ## Which trials use it
 
-Every `model_type: llm` trial that uses an API key, in both the agent and CaP-X. These do not use it
-and behave as before: VLA models, Claude Code account logins, verification-only backends, and any
+Every `model_type: llm` trial that uses an API key, in both the agent and CaP-X, and every Dream-1 trial
+(`backend: dreamlabs`). These do not use it and behave as before: other VLA models, Claude Code account logins, verification-only backends, and any
 config without a `key_server` section.
 
 The Policy Server asks for the model's registered `name` and the provider that its backend will call:
@@ -51,21 +51,29 @@ The Policy Server asks for the model's registered `name` and the provider that i
 | `qwen*` | `alibaba` |
 | `kimi-*` | `moonshot` |
 | any model with `llm_endpoint: openrouter` | `openrouter` |
+| any model with `backend: dreamlabs` | `dream` |
 
 The key server holds one key per provider. It must be valid for the endpoint the model is configured
 to call: a relay key for a relay URL, or a key for the matching region.
 
 ## Only offering models that can run
 
-`python -m colosseum_policy_server.key_status --config <runtime config>` says which of the config's LLMs have an
+`python -m colosseum_policy_server.key_status --config <runtime config>` says which of the config's LLMs and Dream-1 models have an
 enabled key on the key server, without fetching any. The Client's eval GUI runs it before each evaluation and leaves out
-providers whose key is missing or paused, so the Router does not assign their models. To take a provider out of
+providers whose key is paused, or missing both there and on the workstation, so the Router does not assign their models. To take a provider out of
 evaluations on every workstation, pause its key on the key server. The key server must support `/v1/providers`.
+
+## Local keys
+
+When the key server has no key for the provider (`no_key`) or cannot be reached (`unreachable`, `timeout`), the Policy
+Server uses the workstation's own key: the one the Client sent, or for Dream-1 the one in `DREAM_API_KEY` or
+`~/.dreamlabs/credentials`. The terminal shows `local_key_used`, and nothing about that trial is reported to the key server.
+
+A paused key or a blocked workstation gets no local key, so pausing still takes a provider out everywhere.
 
 ## When a key cannot be fetched
 
-The trial stops with `MODEL_START_FAILED` before the robot moves. The Policy Server never falls back
-to the Client's key. The Client shows the reason, and the Policy Server's terminal shows a
+Without a local key to use, the trial stops with `MODEL_START_FAILED` before the robot moves. The Client shows the reason, and the Policy Server's terminal shows a
 `key_fetch_failed` event with one of these:
 
 | `reason` | Meaning |

@@ -511,7 +511,7 @@ async def test_requests_that_do_not_use_the_key_server(server, tmp_path, case):
     assert server.http == [] and not runtime._reports and backend.ended
 
 
-@pytest.mark.parametrize('code', ['unreachable', 'unauthorized', 'model_not_allowed', 'clock_skew'])
+@pytest.mark.parametrize('code', ['unreachable', 'unauthorized', 'model_not_allowed', 'clock_skew', 'provider_not_allowed'])
 async def test_failed_fetch_stops_the_trial_before_the_backend_starts(server, tmp_path, capsys, code):
     config = settings(server.url)
     if code == 'unreachable':
@@ -521,7 +521,8 @@ async def test_failed_fetch_stops_the_trial_before_the_backend_starts(server, tm
     else:
         server.reply = lambda path, request: (403, {'error': code, 'message': API_KEY})
     backend = Backend()
-    ws, _ = await trial(tmp_path, backend, config)
+    sent = {'api_key': key_client.PLACEHOLDER} if code == 'unreachable' else {}  # the others never use a local key
+    ws, _ = await trial(tmp_path, backend, config, **sent)
     assert [error_code(message) for message in ws.sent] == ['MODEL_START_FAILED']
     reason = pb.Error.FromString(pb.RelayFrame.FromString(ws.sent[0]).payload).message
     assert reason.startswith('No LLM key: key server: ')  # the Client shows it to the operator
@@ -532,6 +533,56 @@ async def test_failed_fetch_stops_the_trial_before_the_backend_starts(server, tm
     secret_text = base64.urlsafe_b64encode(SECRET).decode().rstrip('=')
     sent = [json.loads(body)['ciphertext'] for _, _, body in server.http]
     assert not any(value in output for value in (API_KEY, CLIENT_KEY, secret_text, repr(SECRET), *sent))
+
+
+def no_key(path, request):
+    return 404, {'error': 'no_key'}
+
+
+@pytest.mark.parametrize('code', ['unreachable', 'no_key'])
+async def test_the_workstations_key_is_used_when_the_key_server_has_none(server, tmp_path, capsys, code):
+    server.reply, backend = no_key, Backend()
+    ws, runtime = await trial(tmp_path, backend, settings(closed_url() if code == 'unreachable' else server.url))
+    assert backend.started[0]['api_key'] == CLIENT_KEY and 'api_key' not in backend.request
+    assert decode_control(ws.sent[0])['type'] == 'ready' and not runtime._reports  # nothing to report
+    output = capsys.readouterr().out
+    assert [e['reason'] for e in events(output) if e['event'] == 'local_key_used'] == [code] and CLIENT_KEY not in output
+
+
+DREAM = {'name': 'dream-1', 'url': 'https://huggingface.co/example/model', 'revision': 'a' * 40,
+         'action_space': 'joint_position', 'action_dim': 14, 'control_hz': 30, 'max_horizon': 60,
+         'endpoint': 'ws://127.0.0.1:9100', 'backend_options': {'backend': 'dreamlabs'}}
+
+
+@pytest.mark.parametrize('reply, local, used', [
+    (None, 'local-dream-key', API_KEY), (no_key, 'local-dream-key', 'local-dream-key'), (no_key, None, None),
+    (lambda path, request: (403, {'error': 'provider_not_allowed'}), 'local-dream-key', None)])
+async def test_dream_uses_the_key_server_then_the_workstation(server, tmp_path, monkeypatch, reply, local, used):
+    from colosseum_policy_server.backends import dreamlabs
+    monkeypatch.setattr(dreamlabs, 'local_key', lambda: local)
+    server.reply, backend = reply or server.answer, Backend(calls=0)
+    ws, _ = await trial(tmp_path, backend, settings(server.url), LocalModel.from_mapping(DREAM))
+    assert server.requests[0][1]['provider'] == 'dream'
+    assert [request['api_key'] for request in backend.started] == ([used] if used else [])
+    if used is None:
+        assert error_code(ws.sent[0]) == 'MODEL_START_FAILED'
+
+
+def test_a_key_that_dream_refuses_is_reported():
+    errors = pytest.importorskip('dream.errors')
+    from types import SimpleNamespace
+    from colosseum_policy_server.backends.dreamlabs import DreamLabsBackend
+    from colosseum_policy_server.token_usage import UsageMeter
+
+    def refuse(commanded):
+        raise errors.DreamAuthError('no', code='DA-1000', reason='no_credits')
+    seen, backend = [], DreamLabsBackend({'checkpoint': 'dreamlabs/dream-1-beta'})
+    backend.client = SimpleNamespace(get_action=refuse)
+    backend._retry_stop.clear()
+    backend.attach_usage(UsageMeter(lambda *refusal: seen.append(refusal)))
+    with pytest.raises(errors.DreamAuthError):
+        backend._get_action(None)
+    assert seen == [(401, {'error': {'code': 'DA-1000', 'reason': 'no_credits'}})]
 
 
 async def test_failed_backend_start_clears_the_key_and_reports_nothing(server, tmp_path):
@@ -672,12 +723,13 @@ async def test_key_status_names_each_llm_without_fetching_a_key(server):
     server.reply = lambda path, request: (200, {'providers': {'anthropic': True, 'google': False, 'new': True}})
     config = status_config(server, *(Model(name=n, model_type=t, backend_options=o) for n, t, o in (
         ('claude-test', 'llm', {}), ('gemini-test', 'llm', {}), ('kimi-test', 'llm', {'llm_endpoint': 'openrouter'}),
-        ('unknown', 'llm', {}), ('act', 'vla', {}))))
+        ('unknown', 'llm', {}), ('act', 'vla', {}), ('dream-1', 'vla', {'backend': 'dreamlabs'}))))
     assert await key_status(config) == {'models': {
         'claude-test': {'provider': 'anthropic', 'status': 'enabled'},
         'gemini-test': {'provider': 'google', 'status': 'paused'},
         'kimi-test': {'provider': 'openrouter', 'status': 'no_key'},
-        'unknown': {'provider': '', 'status': 'no_key'}}}
+        'unknown': {'provider': '', 'status': 'no_key'}},
+        'vla_models': {'dream-1': {'provider': 'dream', 'status': 'no_key'}}}
     assert [path for path, _ in server.requests] == ['/v1/providers']
 
 
@@ -689,3 +741,12 @@ async def test_key_status_reports_an_old_or_refusing_key_server(server):
     assert 'refused this device' in (await key_status(status_config(server)))['error']
     server.raw, server.reply = None, lambda path, request: (200, {'providers': {'openai': 'yes'}})
     assert 'error' in await key_status(status_config(server))
+
+
+async def test_key_status_still_names_the_providers_when_unreachable():
+    from types import SimpleNamespace as Model
+    from colosseum_policy_server.key_status import key_status
+    config = status_config(Model(url=closed_url()), Model(name='claude-test', model_type='llm', backend_options={}))
+    result = await key_status(config)
+    assert 'could not be reached' in result['error']
+    assert result['models'] == {'claude-test': {'provider': 'anthropic', 'status': 'unreachable'}}

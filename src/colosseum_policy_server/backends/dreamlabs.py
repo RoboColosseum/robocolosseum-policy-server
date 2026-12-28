@@ -36,7 +36,8 @@ On SO-ARM101 arms, single or a pair, each arm's targets are limited on their way
   spring after a target that kept moving.
 `raw_log_dir` writes the model's answers as they came, one JSON line per reply. The YAM has none of these.
 
-The API key is read by the dream client itself, from `DREAM_API_KEY` or `~/.dreamlabs/credentials`.
+The API key comes from the key server when one is configured. Otherwise the dream client reads it itself, from
+`DREAM_API_KEY` or `~/.dreamlabs/credentials`.
 """
 from __future__ import annotations
 
@@ -443,6 +444,15 @@ class _FrankaWire:
                               float(np.clip(1.0 - target[FRANKA_JOINTS], 0.0, 1.0))]}
 
 
+def local_key() -> str | None:
+    """The key the dream client finds on this workstation, or None."""
+    try:
+        from dream import credentials
+        return credentials.load().api_key
+    except Exception:  # not installed, or an unreadable file; the message could quote the file
+        return None
+
+
 class DreamLabsBackend:
     """One trial's dream client session and the chunk the arms are playing.
 
@@ -473,6 +483,7 @@ class DreamLabsBackend:
         self.options = options
         self._use_robot(robot)
         self.client = None
+        self.meter = None  # told when Dream refuses a key that came from the key server
         self.startup_task = None
         self.request = None
         self.played_s = 0.0
@@ -563,7 +574,9 @@ class DreamLabsBackend:
         self.control_hz = model.control_hz
         # The most plan time one call may add, so a stalled Client resumes the plan where its arms stopped.
         self.max_advance_s = 2 * self.rows_per_call / model.control_hz
-        self.client = dream.DreamClient()
+        self.meter = None
+        key = request.get("api_key")  # set when the Policy Server has a key server
+        self.client = dream.DreamClient(api_key=key) if key else dream.DreamClient()
         # action_hz times the client's prefetch in rows of the plan.
         self.startup_task = asyncio.create_task(asyncio.to_thread(self.client.policy, self._policy_config()))
         # Cancelling preparation cannot stop its SDK thread. Keep the task alive
@@ -586,6 +599,11 @@ class DreamLabsBackend:
         self.last_target = None  # what the arms were last commanded
         self._close_raw_log()  # a session that never ended
         self._reset_limits()
+
+    def attach_usage(self, meter) -> bool:
+        """Report a refused key to the meter. Dream's replies have no token usage to count."""
+        self.meter = meter
+        return True
 
     async def infer(self, model: LocalModel, observation: pb.Observation) -> np.ndarray:
         """Return the targets of the Client's next rows_per_call steps, requesting the next chunk when it is due."""
@@ -687,7 +705,7 @@ class DreamLabsBackend:
         self.asked_measured = self.measured
 
     def _get_action(self, commanded):
-        from dream.errors import DreamProtocolError, DreamSessionExpired
+        from dream.errors import DreamAuthError, DreamProtocolError, DreamSessionExpired
 
         retries = {'transport': 0, 'session': 0}
         while True:
@@ -695,6 +713,10 @@ class DreamLabsBackend:
                 raise asyncio.CancelledError()
             try:
                 reply = self.client.get_action(commanded=commanded)
+            except DreamAuthError as error:
+                if self.meter is not None:
+                    self.meter.refused(401, {'error': {'code': error.code, 'reason': error.reason}})
+                raise
             except (DreamProtocolError, DreamSessionExpired) as error:
                 if isinstance(error, DreamSessionExpired):
                     # The SDK already adopted the replacement session; retain the

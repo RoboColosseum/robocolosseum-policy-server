@@ -123,16 +123,20 @@ class UsageMeter:
             pass
 
     def _refused(self, response: Any) -> None:
-        if self._on_refused is None:
-            return
         try:
             reply = response.json()
         except (ValueError, RecursionError):
             reply = None
-        kind = (response.status_code, *_error_kind(reply))
+        self.refused(response.status_code, reply)
+
+    def refused(self, status: int, reply: Any) -> None:
+        """Note one refused call; also for a client whose HTTP replies cannot be watched."""
+        if self._on_refused is None:
+            return
+        kind = (status, *_error_kind(reply))
         if kind not in self._refusals and len(self._refusals) < MAX_REFUSALS:
             self._refusals.add(kind)
-            self._on_refused(response.status_code, reply)
+            self._on_refused(status, reply)
 
     def add_agy(self, usage: Any) -> None:
         """Antigravity CLI: input includes cache reads and output includes thinking."""

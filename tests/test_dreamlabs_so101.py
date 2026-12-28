@@ -313,6 +313,7 @@ def sdk_errors(monkeypatch):
     # The retry loop imports the SDK's error types; the fake SDK has none.
     monkeypatch.setitem(sys.modules, 'dream.errors', SimpleNamespace(
         DreamProtocolError=type('DreamProtocolError', (Exception,), {}),
+        DreamAuthError=type('DreamAuthError', (Exception,), {}),
         DreamSessionExpired=type('DreamSessionExpired', (Exception,), {})))
 
 
