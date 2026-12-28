@@ -1,14 +1,16 @@
 # Bimanual SO-ARM101 (`bi_so101`)
 
-A bimanual SO-ARM101 station runs seven models on the Open track:
+A bimanual SO-ARM101 station runs nine models on the Open track:
 
 | Model | Kind | Runs on |
 |---|---|---|
-| `claude-fable-5-2` (Claude Fable 5.2) | LLM agent (Inspect Robots) | the RoboColosseum relay `api.yhlxj.ai` |
-| `gpt-6-3-astra` (GPT-6.3 Astra) | LLM agent (Inspect Robots) | the RoboColosseum relay `api.yhlxj.ai` |
+| `claude-fable-5-2` (Claude Fable 5.2) | LLM agent (Inspect Robots) | Anthropic |
+| `gpt-6-2-astra` (GPT-6.2 Astra) | LLM agent (Inspect Robots) | OpenAI |
+| `gpt-6-3-astra` (GPT-6.3 Astra) | LLM agent (Inspect Robots) | OpenAI |
 | `gemini-4-neon` (Gemini 4 Neon) | LLM agent (Inspect Robots) | Google, through the Antigravity CLI (`agy`) |
-| `qwen4-35b-a3b` (Qwen4-35B-A3B) | LLM agent (Inspect Robots) | Alibaba's Qwen Cloud (or OpenRouter) |
-| `kimi-k3.1-pro` (Kimi K3.1 Pro) | LLM agent (Inspect Robots) | Moonshot AI (or OpenRouter) |
+| `gemini-helium` (Gemini Helium) | LLM agent (Inspect Robots) | Google |
+| `qwen4-35b-a3b` (Qwen4-35B-A3B) | LLM agent (Inspect Robots) | OpenRouter, pinned to Alibaba's own servers |
+| `kimi-k3.1-pro` (Kimi K3.1 Pro) | LLM agent (Inspect Robots) | OpenRouter, pinned to Moonshot AI's own servers |
 | `deepseek-v4.1-flash-1017` (DeepSeek V4.1 Flash) | LLM agent (Inspect Robots) | OpenRouter, pinned to DeepSeek's own servers |
 | `dream-1` (Dream-1) | VLA | Dream Labs' API, with Dream's IK on this computer |
 
@@ -58,13 +60,15 @@ agy --version
 
 ## Credentials
 
-- **LLM keys** come from the Client with each trial, never from this computer:
-  the relay keys for Claude and GPT, a Gemini API key (`llm_api_keys.google`)
-  for Gemini, a Qwen Cloud key (`llm_api_keys.alibaba`) for Qwen, a Moonshot key
-  (`llm_api_keys.moonshot`) for Kimi, and an OpenRouter key
-  (`llm_api_keys.openrouter`) for DeepSeek. A missing key only means the Router
+- **Key server.** The example fetches the LLM and Dream-1 keys from the
+  [central key server](key-server.md). Set `key_server.device_id` to this
+  station's ID, or remove the block to use the keys below.
+- **LLM keys** otherwise come from the Client with each trial: an Anthropic key
+  for Claude, an OpenAI key for GPT, a Gemini API key (`llm_api_keys.google`)
+  for Gemini, and an OpenRouter key (`llm_api_keys.openrouter`) for Qwen, Kimi
+  and DeepSeek. A missing key only means the Router
   never assigns that model. See [Inspect agent](inspect-agent.md).
-- **Dream-1's key** is read by the dream client on this computer, from the
+- **Dream-1's key**, without the key server, is read by the dream client on this computer, from the
   `DREAM_API_KEY` environment variable or from `~/.dreamlabs/credentials`:
 
   ```bash
@@ -89,7 +93,7 @@ Then fill in, under `backend.options.llm`:
 - `robot_notes`: how the arms are mounted, which way each joint turns, the home
   pose, what each camera sees and where the workspace is. The agents read this.
 
-Leave the four model entries as they are: every field but `control_hz` must
+Leave the model entries as they are: every field but `control_hz` must
 match the Router's registration, or the trial fails with `unregistered model`.
 
 ## Start

@@ -56,8 +56,7 @@ with [this configuration](configs/local-runtime-yam-local.yaml.example).
 For the SO-ARM101 generalist checkpoints, follow the [SO101 setup guide](docs/so101.md)
 and use [the SO101 runtime example](configs/local-runtime-so101.yaml.example).
 
-For a bimanual SO-ARM101 (`bi_so101`) with Claude Fable 5.2, GPT-6.2 Astra, Gemini 4 Neon
-and Dream-1, follow the [bimanual SO-ARM101 guide](docs/bi-so101.md) and use
+For a bimanual SO-ARM101 (`bi_so101`) with the frontier LLMs and Dream-1, follow the [bimanual SO-ARM101 guide](docs/bi-so101.md) and use
 [its runtime example](configs/local-runtime-bi-so101.yaml.example).
 
 ### SO-ARM101 VLAs served from a remote GPU

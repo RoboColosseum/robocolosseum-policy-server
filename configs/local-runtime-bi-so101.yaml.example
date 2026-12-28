@@ -1,8 +1,8 @@
 # Bimanual SO-ARM101 (robot_type bi_so101): the frontier LLMs (Claude, GPT, Gemini, Qwen, Kimi, DeepSeek)
-# and Dream-1.
+# and Dream-1. All run through their provider APIs, so nothing here needs a local GPU.
 # Setup, credentials and start: docs/bi-so101.md.
-# LLM API keys come from the Client for each trial; never put them here.
-# Dream-1's key is read by the dream client from DREAM_API_KEY or ~/.dreamlabs/credentials.
+# LLM API keys come from the key server below, or from the Client for each trial; never put them here.
+# Without the key server, Dream-1's key is read from DREAM_API_KEY or ~/.dreamlabs/credentials.
 host: 127.0.0.1
 port: 8000
 log_dir: local-policy-logs
@@ -16,6 +16,10 @@ backend:
       # degrees: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll.
       # joint_low/joint_high are the rig's safe operating limits; joint_max_step is the
       # largest change per 30 Hz step. Match the Client's calibration.
+      # A configured pair (calibrated range minus 2 degrees; do not copy to another rig):
+      #   joint_low: [-116.2, -101.6, -94.7, -98.7, -178.0, -116.6, -101.0, -95.2, -99.4, -178.0]
+      #   joint_high: [116.2, 101.6, 94.7, 98.7, 178.0, 116.6, 101.0, 95.2, 99.4, 178.0]
+      #   joint_max_step: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
       joint_low: null
       joint_high: null
       joint_max_step: null
@@ -24,11 +28,20 @@ backend:
       sensors: [head_image, left_image, right_image]
       # REQUIRED: describe the base mounting, joint directions, home pose, the three
       # camera views and the workspace.
+      # From a configured pair:
+      #   Two SO-101 follower arms (5 joints + gripper each) side by side on a tabletop, both bases on
+      #   the operator's side facing the workspace. Left and right are as seen from behind the robot.
+      #   head_image is an overhead RealSense camera looking down at the whole table; left_image and
+      #   right_image are USB wrist cameras on the left and right grippers. Joint angles are degrees in
+      #   LeRobot's so101_follower calibration frame, for each arm independently; 0 is the middle of each
+      #   joint's calibrated range. Each trial starts with both arms raised over the table at about
+      #   shoulder_pan 3, shoulder_lift -34, elbow_flex 32, wrist_flex 56, wrist_roll -12, gripper 13.
       robot_notes: ""
       effort: low
       max_llm_calls: 30
       max_speed_frac: 0.1
       log_dir: agent-logs
+      wire_capture: true
     dreamlabs:
       checkpoint: dreamlabs/dream-1-beta
       # Each arm is limited on its own (docs/bi-so101.md). Tested in simulation only, not on a real pair.
@@ -42,12 +55,12 @@ backend:
       # NOT verified on a real rig. Check before a trial: docs/bi-so101.md.
       # joint_sign: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
       # joint_zero_deg: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-# Optional: fetch LLM keys from a central key server instead of the Client (docs/key-server.md).
-# key_server:
-#   url: http://<key-device>:9180
-#   device_id: so101-station-1
-#   secret_file: ~/.config/colosseum/key.secret  # chmod 600
-#   timeout_s: 10
+# Fetches LLM and Dream-1 keys from the central key server (docs/key-server.md). Remove this block to
+# use the Client's keys.
+key_server:
+  url: http://colosseum-keys:9180
+  device_id: bimanual-so101-i
+  secret_file: ~/.config/colosseum/key.secret  # chmod 600
 models:
   # Every descriptor field except control_hz must match the Router registration exactly.
   - name: claude-fable-5-2
@@ -62,8 +75,21 @@ models:
     endpoint: inprocess://inspect-agent
     backend_options:
       robot_type: bi_so101
-      api_auth: bearer
-  # GPT-6.3 Astra replaced GPT-6.2 Astra for new evaluations on 12 Dec 2026.
+      llm_endpoint: official   # call api.anthropic.com with the normal key; url above is only the Router identity
+  - name: gpt-6-2-astra
+    model_type: llm
+    runtime_profile: inspect-agent-v1
+    url: https://api.yhlxj.ai/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 12
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: bi_so101
+      llm_endpoint: official   # call api.openai.com with the normal key
+      api_model: gpt-6.2-astra   # OpenAI's own model ID has a dot
   - name: gpt-6-3-astra
     model_type: llm
     runtime_profile: inspect-agent-v1
@@ -76,6 +102,8 @@ models:
     endpoint: inprocess://inspect-agent
     backend_options:
       robot_type: bi_so101
+      llm_endpoint: official   # call api.openai.com with the normal key
+      api_model: gpt-6.3-astra
   # The Router registers Gemini with this url, revision '0' and max_horizon 180.
   # llm_endpoint: antigravity calls it through the official Antigravity CLI (agy) with the
   # Client's Gemini API key (llm_api_keys.google); see docs/inspect-agent.md.
@@ -91,48 +119,20 @@ models:
     backend_options:
       robot_type: bi_so101
       llm_endpoint: antigravity
-  # Qwen (Alibaba's Qwen Cloud, Client key llm_api_keys.alibaba) and Kimi (Moonshot AI, llm_api_keys.moonshot).
-  # url and revision only identify the model. To call them through OpenRouter instead, add
-  # llm_endpoint: openrouter and give the Client only llm_api_keys.openrouter (docs/inspect-agent.md).
-  - name: qwen4-35b-a3b
+  # Same Router identity as gemini-4-neon apart from the name. The Antigravity CLI does not know
+  # gemini-helium yet, so call the Gemini API directly (as on the YAM station).
+  - name: gemini-helium
     model_type: llm
-    runtime_profile: inspect-agent-v1
-    url: https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1
-    revision: rig-v1
+    url: https://generativelanguage.googleapis.com/v1beta
+    revision: '0'
     action_space: joint_position
     action_dim: 12
     control_hz: 30
-    max_horizon: 150
+    max_horizon: 180
     endpoint: inprocess://inspect-agent
     backend_options:
       robot_type: bi_so101
-  - name: kimi-k3.1-pro
-    model_type: llm
-    runtime_profile: inspect-agent-v1
-    url: https://api.moonshot.ai/v1
-    revision: rig-v1
-    action_space: joint_position
-    action_dim: 12
-    control_hz: 30
-    max_horizon: 150
-    endpoint: inprocess://inspect-agent
-    backend_options:
-      robot_type: bi_so101
-  # DeepSeek runs only through OpenRouter, pinned to DeepSeek's own servers, with the Client's
-  # OpenRouter key (llm_api_keys.openrouter). The url only identifies the model.
-  - name: deepseek-v4.1-flash-1017
-    model_type: llm
-    runtime_profile: inspect-agent-v1
-    url: https://openrouter.ai/api/v1
-    revision: rig-v1
-    action_space: joint_position
-    action_dim: 12
-    control_hz: 30
-    max_horizon: 150
-    endpoint: inprocess://inspect-agent
-    backend_options:
-      robot_type: bi_so101
-      llm_endpoint: openrouter
+      llm_endpoint: official
   # Dream-1 runs on Dream Labs' API: no local GPU. On this robot it needs Dream's IK
   # library as well as the dreamlabs extra (docs/bi-so101.md).
   - name: dream-1
@@ -148,3 +148,45 @@ models:
     backend_options:
       backend: dreamlabs
       robot_type: bi_so101
+  # Qwen4-35B-A3B: through OpenRouter with the Client's openrouter key, pinned to Alibaba's own
+  # servers. The url is the Router's identity only. Not yet deployed on the Router for bi_so101:
+  # url, revision and max_horizon (from the YAM/so101 registration) must match it once it is.
+  - name: qwen4-35b-a3b
+    model_type: llm
+    url: https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 12
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: bi_so101
+      llm_endpoint: openrouter
+  # Kimi K3.1 Pro: through OpenRouter, pinned to Moonshot AI's own servers. url is the identity only.
+  - name: kimi-k3.1-pro
+    model_type: llm
+    url: https://api.moonshot.ai/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 12
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: bi_so101
+      llm_endpoint: openrouter
+  # DeepSeek V4.1 Flash: only through OpenRouter, sent as deepseek/deepseek-v4.1-flash-1017,
+  # pinned to DeepSeek's own servers. url is the identity only.
+  - name: deepseek-v4.1-flash-1017
+    model_type: llm
+    url: https://openrouter.ai/api/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 12
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: bi_so101
+      llm_endpoint: openrouter
