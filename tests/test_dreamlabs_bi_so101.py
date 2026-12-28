@@ -1,5 +1,6 @@
 """Dream-1 on a bimanual SO-ARM101: the wire to Dream's SO-101 IK, checked offline with a fake SDK."""
 import asyncio
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -79,11 +80,11 @@ def test_auto_rejects_a_client_of_another_robot(robot):
         asyncio.run(AutoBackend(config.backend_options).start_session(model, {'robot_type': robot}))
 
 
-def test_auto_rejects_dream_on_single_so101():
+def test_auto_rejects_dream_on_another_robot():
     config, model = dream_model()
-    model = model.__class__(**{**model.__dict__, 'backend_options': {'backend': 'dreamlabs', 'robot_type': 'so101'}})
-    with pytest.raises(ValueError, match='bimanual YAM, bimanual SO101 or Franka'):
-        asyncio.run(AutoBackend(config.backend_options).start_session(model, {'robot_type': 'so101'}))
+    model = model.__class__(**{**model.__dict__, 'backend_options': {'backend': 'dreamlabs', 'robot_type': 'droid'}})
+    with pytest.raises(ValueError):
+        asyncio.run(AutoBackend(config.backend_options).start_session(model, {'robot_type': 'droid'}))
 
 
 async def test_session_asks_dream_for_client_ik_on_so101_arms(fake_dream):
@@ -114,8 +115,8 @@ async def test_session_requires_the_12_value_contract(fake_dream):
 
 
 def test_unsupported_robot_is_refused():
-    with pytest.raises(ValueError, match='yam or bi_so101'):
-        dreamlabs.DreamLabsBackend({'checkpoint': 'dreamlabs/dream-1-beta', 'robot_type': 'so101'})
+    with pytest.raises(ValueError, match='yam, bi_so101, franka, so101'):
+        dreamlabs.DreamLabsBackend({'checkpoint': 'dreamlabs/dream-1-beta', 'robot_type': 'ur5e'})
 
 
 def test_inputs_are_radians_grips_and_camera_roles(monkeypatch):
@@ -206,7 +207,7 @@ async def test_infer_plays_dream_rows_in_client_units(fake_dream, monkeypatch):
         DreamSessionExpired=type('DreamSessionExpired', (Exception,), {})))
     _, model = dream_model()
     backend = dreamlabs.DreamLabsBackend({'checkpoint': 'dreamlabs/dream-1-beta', 'hold_asks': 0,
-                                          'warmup_replies': 0})
+                                          'warmup_replies': 0, 'max_step_deg': 0, 'max_lead_deg': 0})
     await backend.start_session(model, {'robot_type': 'bi_so101'})
     sent, asked = [], []
     rows = np.zeros((48, 6))
@@ -243,6 +244,72 @@ async def test_infer_plays_dream_rows_in_client_units(fake_dream, monkeypatch):
     await backend.request
     np.testing.assert_allclose(asked[-1]['q_l_chunk'], [*np.radians([30] * 5), 0.5], rtol=1e-5)
     await backend.end_session()
+
+
+def test_each_arm_of_a_pair_is_limited_and_eased_on_its_own():
+    arms = dreamlabs._arm_joints(12)
+    # The left arm moves 1 degree, the right 10: only the right is slowed, and the grippers not at all.
+    target = np.array([[1] * 5 + [100] + [10] * 5 + [0]], np.float32)
+    limited, shortened = dreamlabs.limit_steps(target, np.zeros(12), arms, 2.5)
+    np.testing.assert_allclose(limited, [[1] * 5 + [100] + [2.5] * 5 + [0]], atol=1e-5)
+    assert shortened == 1
+    # Only the arm whose new plan starts far from its last command is eased in.
+    chunk = np.zeros((48, 12), np.float32)
+    last = np.array([1] * 5 + [50] + [30] * 5 + [50], np.float32)
+    eased, blended = dreamlabs.blend_chunk(chunk, 0, last, arms, 2.5)
+    assert blended
+    np.testing.assert_array_equal(eased[:, :6], 0)
+    np.testing.assert_allclose(eased[[0, 8, 16], 6], [30, 15, 0], atol=1e-4)
+    np.testing.assert_array_equal(eased[:, 11], 0)
+
+
+async def test_a_blocked_arm_does_not_hold_back_the_other(fake_dream, monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(dreamlabs, '_jpeg', lambda rgb: 'jpeg')
+    monkeypatch.setitem(sys.modules, 'dream.errors', SimpleNamespace(
+        DreamProtocolError=type('DreamProtocolError', (Exception,), {}),
+        DreamSessionExpired=type('DreamSessionExpired', (Exception,), {})))
+    _, model = dream_model()
+    backend = dreamlabs.DreamLabsBackend({'checkpoint': 'dreamlabs/dream-1-beta', 'hold_asks': 0,
+                                          'warmup_replies': 0, 'max_step_deg': 2.5, 'max_lead_deg': 20,
+                                          'raw_log_dir': str(tmp_path)})
+    await backend.start_session(model, {'robot_type': 'bi_so101'})
+    rows = np.zeros((48, 6))
+    rows[:, :5] = np.radians(30)
+    rows[:, 5] = 0.5
+    per_key = {'action.left_grip': [[0.5]] * 48, 'action.right_grip': [[0.1]] * 48}
+
+    class Client:
+        session_id = 'test'
+        mode = 'sync'
+
+        def set_observation(self, frames, state, timestamp):
+            pass
+
+        def get_action(self, *, commanded):
+            return {'q_l_chunk': rows.tolist(), 'q_r_chunk': (-rows).tolist(), 'per_key': per_key}
+
+        def refill_due(self, executed, remaining):
+            return False
+
+        def close(self):
+            pass
+
+    backend.client = Client()
+    # The left arm is at its plan; the right is 30 degrees from it, and stays there.
+    joints = [30] * 5 + [0] * 5
+    for _ in range(3):
+        targets = await backend.infer(model, observation(joints))
+        np.testing.assert_allclose(targets[:, :5], 30, atol=1e-4)
+    # The right arm's targets moved 2.5 a step until they led it by 20, then waited.
+    np.testing.assert_allclose(targets[:, 6:11], np.repeat([[-17.5], [-20], [-20]], 5, axis=1), atol=1e-4)
+    await backend.end_session()
+    # Steps 1-7 were cut from the plan's -30; the 8th met the lead cap at exactly 2.5.
+    assert 'dreamlabs: shortened 7 steps to 2.5 degrees and eased in 0 chunks' in capsys.readouterr().out
+    # A pair's raw log has both hands; each gripper's measured opening is in its own column.
+    [log] = tmp_path.iterdir()
+    [record] = [json.loads(line) for line in log.read_text().splitlines()]
+    assert record['model'] == per_key
+    assert record['measured_when_asked'] == [30] * 5 + [25] + [0] * 5 + [75]
 
 
 def test_wire_round_trips_through_dream_client_ik(monkeypatch):

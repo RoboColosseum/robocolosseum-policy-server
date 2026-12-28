@@ -31,6 +31,11 @@ backend:
       log_dir: agent-logs
     dreamlabs:
       checkpoint: dreamlabs/dream-1-beta
+      # Each arm is limited on its own (docs/bi-so101.md). Tested in simulation only, not on a real pair.
+      # Without these lines the defaults apply: 4 degrees per 30 Hz step and a 20 degree lead. 0 turns one off.
+      max_step_deg: 2.5        # most a joint target moves per step (75 deg/s); 1.5 for a pair's first run
+      max_lead_deg: 20         # most a joint target leads the measured joint
+      raw_log_dir: local-policy-logs/dream-raw   # one JSON line per model reply, a file per trial
       # Client LeRobot degrees to the radians of Dream's SO-101 arm model (so101_faas):
       # radians = sign * (degrees - zero), 10 values each, left arm first. The defaults
       # (all 1, all 0) take LeRobot's calibrated zero as the arm model's zero, which is

@@ -159,8 +159,41 @@ so it is not scored, and restart the Policy Server without `DREAM_GATEWAY_URL`.
 Fix any joint the check flags with `joint_sign` / `joint_zero_deg` before
 scoring Dream-1 trials.
 
+### Playback limits
+
+Each arm's targets are limited on their way to the Client, each arm on its
+own: if one arm is blocked or far behind, the other carries on as normal.
+These are the same limits as on a single arm (see "Dream-1 on a single
+SO-ARM101" in [so101.md](so101.md)):
+
+- `max_step_deg` (default 4): no joint target moves more than this per 30 Hz
+  step, the arm's five joints slowed together so its hand keeps its direction.
+  A plan that starts more than this from the arm's last command is eased in
+  over at least 16 rows. `0` turns off both.
+- `max_lead_deg` (default 20): no joint target gets more than this ahead of
+  the measured joint. `0` turns it off.
+- `raw_log_dir`: one JSON line per model reply, with both hands' answers.
+  `measured_when_asked` holds 12 values: each gripper's opening is in column 5
+  (left) and 11 (right).
+
+**The limits are on by default**, so a pair now moves differently from before
+even with an unchanged config. They were tested in simulation only, with
+Dream's real joint solver: at `max_step_deg: 2.5` and `max_lead_deg: 20` the
+largest target step fell from 4.6° to 2.5°, the fastest joint from 113°/s to
+75°/s (from 210°/s to 121°/s after one arm was blocked for 1.2 s), and both
+hands still came within 0.1 cm of their goals. The example config sets those
+values. Grippers are not limited and already follow the model.
+
+Before the first run, check the calibration of **both** arms (the travel and
+zero-pose checks in [so101.md](so101.md)), start with `max_step_deg: 1.5` and
+the arms well apart, and try a task for one hand before one that needs both.
+When one arm is slowed and the other isn't, they can drift slightly out of
+step; watch for this when both hands hold the same object.
+
 Known limits:
 
+- **Collisions.** Nothing in the Policy Server stops the arms hitting each
+  other.
 - **Five joints.** Dream's IK solves a full hand pose; a 5-joint arm cannot
   reach every orientation, so the IK settles on the nearest pose it can reach.
 - **The gripper.** Dream officially supports parallel grippers. The SO-101 jaw
