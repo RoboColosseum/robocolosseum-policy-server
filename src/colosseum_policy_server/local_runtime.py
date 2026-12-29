@@ -249,6 +249,8 @@ class LocalPolicyRuntime:
                             **dict(request['model']), 'action_space': 'eef_abs_pose'}})
                     recording_features = json.loads(ready.get('message') or '{}')
                     recording_features['roboeval_evidence_v1'] = True
+                    if 'history' in (getattr(self.backend, 'observation_extras', None) or ()):
+                        recording_features['observation_extras'] = ['history']
                     ready['message'] = json.dumps(recording_features)
                     await ws.send(encode_control(ready))
                     self._progress('model_ready', run_id, model)
