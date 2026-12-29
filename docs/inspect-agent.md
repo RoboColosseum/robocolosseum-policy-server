@@ -278,9 +278,27 @@ self-report never marks success. A new session clears the hold state.
 Each session writes a randomly named JSON record under `log_dir` with run ID,
 public model identity, stop reason, stop step, stop detail, hold target, and
 Inspect metadata. Inspect also writes
-its image-free transcript and reported token usage there. Raw provider capture
-is disabled. Records are local; they are not uploaded into Router eval logs.
-Log files may still contain task and scene information.
+its image-free transcript and reported token usage there. Records are local;
+they are not uploaded into Router eval logs. Log files may still contain task
+and scene information.
+
+### Raw provider calls and reasoning
+
+Raw provider capture is off by default. Set `wire_capture: true` in the LLM
+options to keep each provider call's request body and full JSON response,
+reasoning included, in `wire/<id>/trial-e0/calls.jsonl` under `log_dir`, with
+camera images stored once as `wire/<id>/blobs/<sha256>.png`. The record's
+`metadata.wire_capture` gives the path of the calls. Request headers, and so API
+keys, are not captured.
+
+GPT returns its reasoning encrypted. With `wire_capture: true` the backend
+therefore also asks OpenAI for a readable reasoning summary, which the captured
+response then contains; the captured request does not show the added field.
+`reasoning_summary` selects `auto` (the default with a capture), `concise` or
+`detailed`; `false` turns it off. It applies only to GPT on the Responses wire at
+`api.openai.com`, not to relays or other providers. OpenAI refuses summaries for
+an organization it has not verified: the call is then sent again without one, and
+the rest of the session does not ask for them.
 
 ## Validation
 

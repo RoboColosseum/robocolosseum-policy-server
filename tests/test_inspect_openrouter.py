@@ -103,3 +103,41 @@ def test_openrouter_refuses_so101_eef(tmp_path):
     backend = InspectAgentBackend({"llm_endpoint": "openrouter", "log_dir": str(tmp_path)}, agent_factory=never_called)
     with pytest.raises(ValueError, match="cannot be combined"):
         asyncio.run(backend.start_session(eef.model(*QWEN[:2]), {"api_key": KEY, "run_id": "r1", "robot_type": "so101"}))
+
+
+DEEPSEEK = ("deepseek-v4.1-flash-1017", "https://api.deepseek.com")
+
+
+async def test_deepseek_through_openrouter_keeps_reasoning_and_wire_capture(tmp_path):
+    requests = []
+    def handler(request):
+        requests.append(json.loads(request.content))
+        assert (request.url.host, request.headers.get("authorization")) == ("openrouter.ai", f"Bearer {KEY}")
+        return httpx.Response(200, json=reply(len(requests) - 1))
+    def factory(**kwargs):
+        assert kwargs["wire_capture"] is True
+        kwargs["transport"]._inner = httpx.MockTransport(handler)
+        return LLMAgentPolicy(**kwargs)
+    backend = InspectAgentBackend({**options(tmp_path), "llm_endpoint": "openrouter", "wire_capture": True},
+                                  agent_factory=factory)
+    item = model(*DEEPSEEK)
+    await backend.start_session(item, {"api_key": KEY, "run_id": "r1"})
+    await backend.infer(item, observation(0))
+    await backend.infer(item, observation(2))
+    log_id = backend.log_id
+    await backend.end_session()
+    assert all(body["model"] == "deepseek/" + DEEPSEEK[0]
+               and body["provider"] == {"only": ["deepseek"], **PIN} for body in requests)
+    assert all(turn["reasoning_details"] for turn in assistant_turns(requests[-1]))
+    calls = list(tmp_path.rglob("calls.jsonl"))
+    assert [p.relative_to(tmp_path).parts[-4:] for p in calls] == [("wire", log_id, "trial-e0", "calls.jsonl")]
+    rows = [json.loads(line) for line in calls[0].read_text().splitlines()]
+    assert len(rows) == len(requests) >= 2
+    assert rows[0]["response"]["choices"][0]["message"]["reasoning_details"][0]["text"] == "thinking 0"
+    assert KEY not in calls[0].read_text()
+
+
+async def test_deepseek_needs_openrouter(tmp_path):
+    backend = InspectAgentBackend(options(tmp_path), agent_factory=never_called)
+    with pytest.raises(ValueError, match="deepseek-\\* models need llm_endpoint: openrouter"):
+        await backend.start_session(model(*DEEPSEEK), {"api_key": KEY, "run_id": "r1"})
