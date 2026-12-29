@@ -81,10 +81,11 @@ python3 scripts/policy_server_relay.py --remote http://colosseum-so101:9105 --po
 
 The remote ports follow the host job's model order
 (`MODELS=molmoact2:pi05:groot:g05:lingbot`); keep the relays and the `endpoint`
-of each model in [the remote SO101 configuration](configs/local-runtime-so101.yaml)
-in that order. Then start the runtime:
+of each model in [the remote SO101 configuration](configs/local-runtime-so101-remote.yaml.example)
+in that order. Then copy it, which keeps the station's own settings out of git, and start the runtime:
 
 ```bash
+cp configs/local-runtime-so101-remote.yaml.example configs/local-runtime-so101.yaml
 uv run colosseum-policy-local --config configs/local-runtime-so101.yaml
 ```
 
