@@ -10,6 +10,7 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 - When the key server has no key or cannot be reached, the workstation's own key is used. A paused key or a blocked workstation still stops the trial.
 - `python -m colosseum_policy_server.key_status` lists which configured LLMs have an enabled key on the key server.
 - `adapter: optimist_yam` for `CMU-AIRe/Optimist` on YAM. It asks the Client for `history` and forwards it, and all camera frames as JPEG, to the model service. Release together with the matching Client.
+- `adapter: praxis_yam` for `runwayml/praxis-1-yam` on YAM, served over HTTP `/act` by its own model service.
 
 ### Changed
 - Inference failures report where they happened (`MODEL_UPLOAD_TIMEOUT`, `MODEL_ACTIONS_REJECTED`, ...; see the README) instead of `INFERENCE_FAILED: Local inference failed`.

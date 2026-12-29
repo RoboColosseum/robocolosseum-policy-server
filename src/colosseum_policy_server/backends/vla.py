@@ -10,7 +10,7 @@ from ..model_adapters.robots import session_robot
 
 
 def load_model_adapter(name, options):
-    if name in {'molmoact2_yam', 'groot_yam', 'pi05_yam', 'g05_yam', 'lingbot_yam', 'optimist_yam'}:
+    if name in {'molmoact2_yam', 'groot_yam', 'pi05_yam', 'g05_yam', 'lingbot_yam', 'praxis_yam', 'optimist_yam'}:
         from ..model_adapters.yam_vla import YAMVLAAdapter
         return YAMVLAAdapter(options)
     if name in {'molmoact2_so101', 'pi05_so101', 'groot_so101', 'g05_so101', 'lingbot_so101'}:
