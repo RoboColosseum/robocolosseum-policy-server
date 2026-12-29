@@ -8,6 +8,7 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 - Optional `key_server` section in the local runtime config. The Policy Server then fetches the LLM provider key from a central key server at the start of each LLM trial, over an AES-256-GCM encrypted exchange, instead of using the key the Client sends. It reports the trial's token totals when the trial ends, and a model call that the provider refuses at once. See [`docs/key-server.md`](docs/key-server.md).
 - Dream-1 uses the key server too (provider `dream`), and a key that Dream refuses is reported to it.
 - When the key server has no key or cannot be reached, the workstation's own key is used. A paused key or a blocked workstation still stops the trial.
+- `python -m colosseum_policy_server.review_feedback` writes the eval GUI's review feedback with the key server's Anthropic key. The key stays in the Policy Server.
 - `python -m colosseum_policy_server.key_status` lists which configured LLMs have an enabled key on the key server.
 - `adapter: optimist_yam` for `CMU-AIRe/Optimist` on YAM. It asks the Client for `history` and forwards it, and all camera frames as JPEG, to the model service. Release together with the matching Client.
 - `adapter: praxis_yam` for `runwayml/praxis-1-yam` on YAM, served over HTTP `/act` by its own model service.

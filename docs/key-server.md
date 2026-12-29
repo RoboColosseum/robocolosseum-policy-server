@@ -63,6 +63,13 @@ enabled key on the key server, without fetching any. The Client's eval GUI runs 
 providers whose key is paused, or missing both there and on the workstation, so the Router does not assign their models. To take a provider out of
 evaluations on every workstation, pause its key on the key server. The key server must support `/v1/providers`.
 
+## Review feedback
+
+`python -m colosseum_policy_server.review_feedback --config <runtime config> --run-id <eval>` reads a prompt on standard
+input and prints Claude's answer as JSON. The Client's eval GUI uses it for "Write from my observations", so a workstation
+needs no Anthropic key for that. The command always calls `claude-haiku-5-5` at `api.anthropic.com`, so the key server's
+Anthropic key must be an official one. Its requests and tokens appear in the key server's history like those of a trial.
+
 ## Local keys
 
 When the key server has no key for the provider (`no_key`) or cannot be reached (`unreachable`, `timeout`), the Policy
