@@ -70,10 +70,11 @@ def post_act(endpoint, payload, timeout, opener):
     call = INFERENCE_CALL.get()
     data = json.dumps(payload, separators=(',', ':')).encode()
     if call is not None:
-        # Give up just before the runtime's deadline. The relay stops earlier still, so that its
-        # report of what was slow arrives in time.
+        # Give up just before the runtime's deadline, or at the adapter's own timeout. The relay
+        # stops earlier still, so that its report of what was slow arrives in time.
         left = max(.01, call.deadline - time.monotonic())
         timeout = min(timeout, left * .99)
+        left = min(left, timeout)
         headers['X-Timeout-S'] = f'{max(.01, min(left * .97, left - .15)):.3f}'
         headers['X-Request-Id'] = call.request_id
     started = time.monotonic()

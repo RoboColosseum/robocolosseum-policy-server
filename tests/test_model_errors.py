@@ -1,10 +1,12 @@
 """Failures between the runtime and a remote model: what the Client is told, and the relay's behaviour."""
 import asyncio
+import errno
 import http.client
 import importlib.util
 import json
 from pathlib import Path
 import socket
+import ssl
 import sys
 import threading
 import time
@@ -14,7 +16,9 @@ import numpy as np
 import pytest
 
 from colosseum_policy_server import colosseum_pb2 as pb
+from colosseum_policy_server.backends.base import InferenceCall
 from colosseum_policy_server.local_runtime import LocalModel, LocalPolicyRuntime, RuntimeConfig
+from colosseum_policy_server.model_adapters import act_http
 from colosseum_policy_server.model_adapters.yam_vla import YAMVLAAdapter
 
 spec = importlib.util.spec_from_file_location(
@@ -68,9 +72,9 @@ def remote():
 def relay():
     servers = []
 
-    def start(remote_port, timeout=30):
+    def start(remote_port, timeout=30, **options):
         server = relay_module.RelayServer(('127.0.0.1', 0), f'127.0.0.1:{remote_port}',
-                                          http.client.HTTPConnection, timeout)
+                                          options.pop('conn_class', http.client.HTTPConnection), timeout, **options)
         servers.append(server)
         return serve(server)
     yield start
@@ -223,3 +227,87 @@ def test_stale_idle_connection_is_replaced(relay):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def dropping(times, error=TimeoutError('timed out')):
+    """A connection class whose first `times` attempts fail before anything is sent."""
+    class Connection(http.client.HTTPConnection):
+        attempts = 0
+
+        def connect(self):
+            Connection.attempts += 1
+            if Connection.attempts <= times:
+                raise error
+            super().connect()
+    return Connection
+
+
+@pytest.mark.parametrize('error', [TimeoutError('timed out'), OSError(errno.ENETUNREACH, 'unreachable'),
+                                   socket.gaierror(socket.EAI_AGAIN, 'try again')])
+async def test_dropped_connection_is_retried_and_the_model_runs_once(remote, relay, tmp_path, monkeypatch,
+                                                                   capsys, error):
+    monkeypatch.setattr(relay_module, 'CONNECT_PAUSE_S', .02)
+    connection = dropping(2, error)
+    assert await failure(relay(remote.port, conn_class=connection), tmp_path) is None
+    assert connection.attempts == 3
+    assert remote.requests == ['run:7']
+    assert '3 connection attempts' in capsys.readouterr().err
+
+
+def test_connection_retries_stop_at_the_connect_timeout(relay, monkeypatch):
+    monkeypatch.setattr(relay_module, 'CONNECT_PAUSE_S', .05)
+    connection = dropping(10**6)
+    started = time.monotonic()
+    status, reply = post(relay(1, conn_class=connection, connect_timeout=.4), b'x')
+    assert (status, reply['code'], reply['sent']) == (502, 'MODEL_SERVER_UNREACHABLE', 0)
+    assert f'({connection.attempts} attempts)' in reply['error'] and connection.attempts > 1
+    assert .2 < time.monotonic() - started < 2
+
+
+async def test_connection_retries_stop_before_the_callers_deadline(relay, tmp_path, monkeypatch):
+    monkeypatch.setattr(relay_module, 'CONNECT_PAUSE_S', .05)
+    result = await failure(relay(1, conn_class=dropping(10**6)), tmp_path, 1000)
+    assert result[0] == 'MODEL_SERVER_UNREACHABLE'  # not INFERENCE_TIMEOUT: the report arrived in time
+
+
+@pytest.mark.parametrize('error', [ConnectionRefusedError(errno.ECONNREFUSED, 'refused'),
+                                   ssl.SSLCertVerificationError('bad certificate')])
+def test_an_answer_from_the_remote_host_is_not_retried(relay, error):
+    connection = dropping(10**6, error)
+    status, reply = post(relay(1, conn_class=connection), b'x')
+    assert (status, reply['code'], connection.attempts) == (502, 'MODEL_SERVER_UNREACHABLE', 1)
+
+
+def test_health_check_is_not_retried(relay):
+    connection = dropping(10**6)
+    conn = http.client.HTTPConnection('127.0.0.1', relay(1, conn_class=connection), timeout=5)
+    conn.request('GET', '/healthz')
+    assert conn.getresponse().status == 502
+    conn.close()
+    assert connection.attempts == 1
+
+
+def test_connection_retries_stop_when_the_caller_hangs_up(relay, monkeypatch):
+    monkeypatch.setattr(relay_module, 'CONNECT_PAUSE_S', .05)
+    connection = dropping(10**6)
+    with pytest.raises(TimeoutError):
+        post(relay(1, conn_class=connection), b'x', timeout=.3)
+    time.sleep(.3)
+    attempts = connection.attempts
+    time.sleep(.3)
+    assert connection.attempts == attempts
+
+
+def test_relay_is_told_the_adapters_own_timeout():
+    seen = {}
+
+    def opener(request, timeout):
+        seen.update(limit=float(request.get_header('X-timeout-s')), timeout=timeout)
+        raise TimeoutError
+    token = act_http.INFERENCE_CALL.set(InferenceCall.start('run', 7, 300))
+    try:
+        with pytest.raises(act_http.ModelServiceError):
+            act_http.post_act('http://127.0.0.1:1', {}, 30, opener)
+    finally:
+        act_http.INFERENCE_CALL.reset(token)
+    assert seen['timeout'] == 30 and 28 < seen['limit'] < 30

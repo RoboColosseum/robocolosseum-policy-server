@@ -16,6 +16,7 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 ### Changed
 - Inference failures report where they happened (`MODEL_UPLOAD_TIMEOUT`, `MODEL_ACTIONS_REJECTED`, ...; see the README) instead of `INFERENCE_FAILED: Local inference failed`.
 - `policy_server_relay.py` never sends a timed-out request again, drops a request when the runtime stops waiting, and serves requests in parallel, so one timeout no longer causes the next.
+- `policy_server_relay.py` tries again when the network drops a new connection, for up to 60 seconds (`--connect-timeout`), so a short dropout no longer ends a run. The runtime also tells the relay about `http_timeout_seconds`, so the relay reports the cause before that limit.
 - Runtime and relay logs carry timestamps and a shared request ID; the relay logs connect, upload and response times.
 - `configs/local-runtime-so101.yaml` is now `configs/local-runtime-so101-remote.yaml.example`. Live `configs/local-runtime*.yaml` files and dated backups are ignored by git.
 - LLM sessions refuse a `wire_capture` that is not `true` or `false`. It stays off by default.
@@ -25,6 +26,7 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 
 ### Impact on stations
 - Inference failures: Restart the relays and the runtime to use this. No config changes.
+- Relay retry: with `http_timeout_seconds: 30`, retries stop after about 29 seconds. Raise it, below the Client's `deadline_ms`, to use the full 60.
 - Key server: none without a `key_server` section, apart from installing the new dependency. With it, a trial does not start if the key server cannot be reached or refuses the request.
 - SO-101 stations: copy `configs/local-runtime-so101.yaml` elsewhere before you update, then put it back. The update removes the tracked file.
 - Optimist: none for other models. An older Client refuses to start an `optimist_yam` trial (`Unsupported observation_extras`).

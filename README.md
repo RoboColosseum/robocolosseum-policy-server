@@ -94,7 +94,7 @@ appears in the runtime, relay and model-server logs, and the relay log gives the
 | Code | Meaning |
 |---|---|
 | `MODEL_ENDPOINT_UNREACHABLE` | nothing listens on the local endpoint port: the relay or worker is not running |
-| `MODEL_SERVER_UNREACHABLE` | the relay runs, but cannot connect to the remote model server |
+| `MODEL_SERVER_UNREACHABLE` | the relay runs, but could not connect to the remote model server, also after retrying |
 | `MODEL_UPLOAD_TIMEOUT` | the observation was still being sent at the deadline: slow network |
 | `MODEL_RESPONSE_TIMEOUT` | the observation arrived, but the model was busy or too slow |
 | `MODEL_CONNECTION_LOST` | the connection dropped part-way |
@@ -102,6 +102,10 @@ appears in the runtime, relay and model-server logs, and the relay log gives the
 | `MODEL_ACTIONS_REJECTED` | the model found no safe action chunk from this position |
 | `MODEL_ERROR`, `MODEL_INVALID_RESPONSE` | the model server failed; its reason is in the runtime log |
 | `INFERENCE_TIMEOUT` | no answer before the deadline, and no more detail is known |
+
+When the network drops a new connection, the relay tries again for up to 60 seconds
+(`--connect-timeout`), but never longer than `http_timeout_seconds` or the Client's `deadline_ms`
+allow. The robot waits meanwhile. A refused connection fails at once.
 
 G05 runs at 15 Hz and the other four at 30 Hz; the Client runs one
 `control_hz` per session. The relay needs only the Python standard library; for

@@ -7,9 +7,11 @@ http://127.0.0.1:<port>. It forwards GET /healthz and POST /act to the remote mo
 reuses connections between requests when the remote allows it. Python 3 standard
 library only.
 
-Requests are independent of each other. A request that times out is never sent again, and it
-is dropped as soon as the Policy Server hangs up, so it cannot delay the next one. When the relay
-itself fails, it answers {"error", "code", "timing", "sent", "total"}, with one of these codes:
+Requests are independent of each other. When the network drops a new connection, POST /act tries
+again with another one for up to --connect-timeout seconds: nothing was sent yet, so the model
+cannot run twice. Once connected, a request that times out is never sent again, and it is dropped
+as soon as the Policy Server hangs up, so it cannot delay the next one. When the relay itself
+fails, it answers {"error", "code", "timing", "sent", "total"}, with one of these codes:
 
     MODEL_SERVER_UNREACHABLE  no connection to the remote model server
     MODEL_UPLOAD_TIMEOUT      the request was still being sent when time ran out
@@ -30,6 +32,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import http.client
 import json
 import os
@@ -45,6 +48,8 @@ from urllib.parse import urlsplit
 
 CHUNK = 64 * 1024
 POLL_S = 0.05
+CONNECT_ATTEMPT_S = 5.0  # one connection attempt; a working link needs well under 2 s
+CONNECT_PAUSE_S = 0.5
 
 
 class RelayError(Exception):
@@ -55,6 +60,15 @@ class RelayError(Exception):
 
 class ClientGone(Exception):
     """The Policy Server closed its connection: nobody is waiting for this answer."""
+
+
+def is_network_drop(exc):
+    """Whether a failed connection may work a moment later. A refused connection or a bad
+    certificate is an answer from the remote host, so those are reported at once."""
+    if isinstance(exc, socket.gaierror):
+        return exc.errno == socket.EAI_AGAIN
+    return isinstance(exc, socket.timeout) or exc.errno in (
+        errno.ETIMEDOUT, errno.ENETUNREACH, errno.EHOSTUNREACH, errno.ENETDOWN)
 
 
 def unsent_bytes(sock):
@@ -81,7 +95,7 @@ class Exchange:
         self.method, self.path, self.headers, self.body = method, path, headers, body
         self.start = self.stage_start = self.progress = time.perf_counter()
         self.deadline = self.start + budget if budget else None
-        self.stage, self.timing, self.sent = "connect", {}, 0
+        self.stage, self.timing, self.sent, self.connects = "connect", {}, 0, 0
 
     def next_stage(self, name):
         now = time.perf_counter()
@@ -109,6 +123,36 @@ class Exchange:
                 time.sleep(POLL_S)  # unexpected extra bytes from the client: do not spin on them
         return bool(can_write) or sock in ready
 
+    def connect(self):
+        """Open a new connection. Only POST /act tries again: a health check reports what it finds."""
+        retry = self.method == "POST"
+        window = self.server.connect_timeout if retry else self.server.remote_timeout
+        give_up = time.perf_counter() + window
+        if self.deadline is not None:
+            give_up = min(give_up, self.deadline)
+        while True:
+            left = give_up - time.perf_counter()
+            conn = self.server.conn_class(
+                self.server.host, timeout=max(0.01, min(CONNECT_ATTEMPT_S, left) if retry else left))
+            self.connects += 1
+            try:
+                conn.connect()
+                return conn
+            except OSError as exc:
+                conn.close()
+                if (not retry or not is_network_drop(exc)
+                        or time.perf_counter() + CONNECT_PAUSE_S >= give_up):
+                    raise
+            self.pause(CONNECT_PAUSE_S)
+
+    def pause(self, seconds):
+        """Wait before the next attempt, unless the caller hangs up."""
+        end = time.perf_counter() + seconds
+        if select.select([self.client], [], [], seconds)[0]:
+            if self.client.recv(1, socket.MSG_PEEK) == b"":
+                raise ClientGone
+            time.sleep(max(0, end - time.perf_counter()))  # unexpected extra bytes: still wait
+
     def run(self):
         reused = self.server.take_idle()
         if reused is not None:
@@ -123,9 +167,9 @@ class Exchange:
         reused = conn is not None
         try:
             if conn is None:
-                conn = self.server.conn_class(self.server.host, timeout=max(0.01, self.remaining()))
-                conn.connect()
+                conn = self.connect()
             self.next_stage("upload")
+            conn.sock.settimeout(max(0.01, self.remaining()))
             result = self.exchange(conn)
         except BaseException as exc:
             if conn is not None:
@@ -138,6 +182,8 @@ class Exchange:
             self.timing[self.stage] = round(time.perf_counter() - self.stage_start, 2)
             detail = f"{type(exc).__name__} during {self.stage}: {exc}"
             if self.stage == "connect":
+                if self.connects > 1:
+                    detail += f" ({self.connects} attempts)"
                 raise RelayError(502, "MODEL_SERVER_UNREACHABLE", detail) from exc
             if not timed_out:
                 raise RelayError(502, "MODEL_CONNECTION_LOST", detail) from exc
@@ -187,9 +233,10 @@ class Exchange:
 class RelayServer(ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self, address, host, conn_class, timeout, auth=""):
+    def __init__(self, address, host, conn_class, timeout, auth="", connect_timeout=60.0):
         super().__init__(address, Relay)
         self.host, self.conn_class, self.remote_timeout, self.auth = host, conn_class, timeout, auth
+        self.connect_timeout = connect_timeout
         self.idle, self.idle_lock = [], threading.Lock()
 
     def take_idle(self):
@@ -240,6 +287,8 @@ class Relay(BaseHTTPRequestHandler):
     def log(self, method, path, request_id, exchange, outcome, note=""):
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         stages = ", ".join(f"{name} {seconds:.2f}s" for name, seconds in exchange.timing.items())
+        if exchange.connects > 1:
+            stages += f"; {exchange.connects} connection attempts"
         print(f"{stamp} {method} {path} id={request_id} -> {outcome} in "
               f"{time.perf_counter() - exchange.start:.3f}s ({stages}; sent {exchange.sent} of "
               f"{len(exchange.body or b'')} bytes){' ' + note if note else ''}", file=sys.stderr, flush=True)
@@ -271,6 +320,8 @@ def main():
     parser.add_argument("--port", type=int, default=9201, help="local port on 127.0.0.1 (default 9201)")
     parser.add_argument("--timeout", type=float, default=30.0,
                         help="give up after this many seconds without progress (default 30)")
+    parser.add_argument("--connect-timeout", type=float, default=60.0,
+                        help="keep trying to connect for this many seconds per /act request (default 60)")
     args = parser.parse_args()
     remote = urlsplit(args.remote)
     if remote.scheme not in ("http", "https") or not remote.hostname or remote.path.strip("/"):
@@ -281,7 +332,8 @@ def main():
 
     conn_class = http.client.HTTPSConnection if remote.scheme == "https" else http.client.HTTPConnection
     auth = "Basic " + base64.b64encode(credential.encode()).decode() if credential else ""
-    server = RelayServer(("127.0.0.1", args.port), remote.netloc, conn_class, args.timeout, auth)
+    server = RelayServer(("127.0.0.1", args.port), remote.netloc, conn_class, args.timeout, auth,
+                         args.connect_timeout)
     print(f"Relaying http://127.0.0.1:{args.port} -> {args.remote}", flush=True)
     server.serve_forever()
 
