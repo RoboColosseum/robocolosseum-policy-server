@@ -9,6 +9,7 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 - Dream-1 uses the key server too (provider `dream`), and a key that Dream refuses is reported to it.
 - When the key server has no key or cannot be reached, the workstation's own key is used. A paused key or a blocked workstation still stops the trial.
 - `python -m colosseum_policy_server.key_status` lists which configured LLMs have an enabled key on the key server.
+- `adapter: optimist_yam` for `CMU-AIRe/Optimist` on YAM. It asks the Client for `history` and forwards it, and all camera frames as JPEG, to the model service. Release together with the matching Client.
 
 ### Changed
 - Inference failures report where they happened (`MODEL_UPLOAD_TIMEOUT`, `MODEL_ACTIONS_REJECTED`, ...; see the README) instead of `INFERENCE_FAILED: Local inference failed`.
@@ -23,6 +24,7 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 - Inference failures: Restart the relays and the runtime to use this. No config changes.
 - Key server: none without a `key_server` section, apart from installing the new dependency. With it, a trial does not start if the key server cannot be reached or refuses the request.
 - SO-101 stations: copy `configs/local-runtime-so101.yaml` elsewhere before you update, then put it back. The update removes the tracked file.
+- None for other models. An older Client refuses to start an `optimist_yam` trial (`Unsupported observation_extras`).
 
 ### Impact on model owners
 - None. The new dependency is installed with the SDK.

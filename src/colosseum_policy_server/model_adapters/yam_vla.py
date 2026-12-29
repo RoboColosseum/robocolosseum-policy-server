@@ -1,4 +1,4 @@
-"""YAM MolmoAct2/GR00T/pi05/G05 HTTP /act adapter (json_numpy protocol)."""
+"""YAM MolmoAct2/GR00T/pi05/G05/Optimist HTTP /act adapter (json_numpy protocol)."""
 import asyncio
 from urllib.request import urlopen
 
@@ -8,7 +8,15 @@ from .act_http import post_act
 from .observation import _rgb, _state
 from .bounds import check_bounds
 from .franka_vla import _finite_matrix, _positive_float
+from .. import colosseum_pb2 as pb
 from ..numpy_wire import _json_array, _json_decode
+from ..tensors import tensor_to_numpy
+
+CAMERAS = (('top_cam', 'head_image'), ('left_cam', 'left_image'), ('right_cam', 'right_image'))
+
+
+def _jpeg(image):
+    return _json_array(np.frombuffer(image.data, np.uint8))
 
 
 class YAMVLAAdapter:
@@ -18,7 +26,7 @@ class YAMVLAAdapter:
         self.timeout = _positive_float(options.get('http_timeout_seconds', 30), 'http_timeout_seconds')
 
     def validate(self, model):
-        if (model.backend_options.get('adapter') not in {'molmoact2_yam', 'groot_yam', 'pi05_yam', 'g05_yam', 'lingbot_yam'}
+        if (model.backend_options.get('adapter') not in {'molmoact2_yam', 'groot_yam', 'pi05_yam', 'g05_yam', 'lingbot_yam', 'optimist_yam'}
                 or model.action_space != 'joint_position' or model.action_dim != 14
                 or model.control_hz != 30):
             raise ValueError('YAM VLA requires 14-D joint_position at 30 Hz')
@@ -27,6 +35,10 @@ class YAMVLAAdapter:
             raise ValueError('num_steps must be an integer in [1, 10]')
         if not model.endpoint.startswith(('http://', 'https://')):
             raise ValueError('YAM VLA requires an HTTP endpoint')
+
+    async def start_session(self, model, request):
+        # Optimist reads the last 1.5 s of frames and arm states; the Client sends them when asked.
+        self.observation_extras = ('history',) if model.backend_options['adapter'] == 'optimist_yam' else ()
 
     async def infer(self, model, observation):
         self.validate(model)
@@ -39,12 +51,29 @@ class YAMVLAAdapter:
         grippers = _state(observation, 'gripper_position', (2,))
         check_bounds(grippers, 0, 1, ('left_gripper', 'right_gripper'),
                      'YAM grippers must be in [0, 1]')
-        payload = {target: _json_array(_rgb(images.get(source), source)) for target, source in
-                   [('top_cam', 'head_image'), ('left_cam', 'left_image'), ('right_cam', 'right_image')]}
+        payload = {target: self._image(model, images.get(source), source) for target, source in CAMERAS}
         payload.update(state=_json_array(np.r_[joints[:6], grippers[:1], joints[6:], grippers[1:]]),
                        instruction=observation.instruction,
                        num_steps=model.backend_options.get('num_steps', 10))
+        if 'history_joint_position' in observation.state:  # absent on the first request of a trial
+            payload['history'] = self._history(observation, images)
         return await asyncio.to_thread(self._request, model, payload)
+
+    @staticmethod
+    def _image(model, image, source):
+        if image is not None and image.encoding == pb.JPEG and model.backend_options['adapter'] == 'optimist_yam':
+            return _jpeg(image)  # decoded by the model service
+        return _json_array(_rgb(image, source))
+
+    @staticmethod
+    def _history(observation, images):
+        """Past states, (steps, 14) oldest first, and the Client's JPEG bytes by control steps ago."""
+        joints, grippers = (tensor_to_numpy(observation.state[f'history_{name}_position'])
+                            for name in ('joint', 'gripper'))
+        return {'state': _json_array(np.c_[joints[:, :6], grippers[:, :1], joints[:, 6:], grippers[:, 1:]]),
+                'images': {target: {name.rpartition('_')[2]: _jpeg(image)
+                                    for name, image in images.items() if name.startswith(f'{source}_history_')}
+                           for target, source in CAMERAS}}
 
     def _request(self, model, payload):
         raw = post_act(model.endpoint, payload, self.timeout, urlopen)
