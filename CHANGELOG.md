@@ -18,6 +18,7 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 - `policy_server_relay.py` never sends a timed-out request again, drops a request when the runtime stops waiting, and serves requests in parallel, so one timeout no longer causes the next.
 - Runtime and relay logs carry timestamps and a shared request ID; the relay logs connect, upload and response times.
 - `configs/local-runtime-so101.yaml` is now `configs/local-runtime-so101-remote.yaml.example`. Live `configs/local-runtime*.yaml` files and dated backups are ignored by git.
+- The YAM, SO-101 and bimanual SO-101 examples have `device_id: PER_STATION`. A copy that still has it is refused when the config is loaded, instead of by the key server at the first trial.
 - LLM sessions refuse a `wire_capture` that is not `true` or `false`. It stays off by default.
 
 ### Dependencies

@@ -59,7 +59,7 @@ backend:
 # use the Client's keys.
 key_server:
   url: http://colosseum-keys:9180
-  device_id: bimanual-so101-i
+  device_id: PER_STATION  # this laptop's ID on the key server's Laptops page
   secret_file: ~/.config/colosseum/key.secret  # chmod 600
 models:
   # Every descriptor field except control_hz must match the Router registration exactly.

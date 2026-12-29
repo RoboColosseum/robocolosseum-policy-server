@@ -147,7 +147,8 @@ class KeyServerConfig:
         if not isinstance(url, str) or not _valid_url(url):
             raise ValueError('key_server.url must be http(s)://host[:port] without a path')
         if not isinstance(device_id, str) or not _DEVICE_ID.fullmatch(device_id):
-            raise ValueError('key_server.device_id must use lowercase letters, numbers and . _ -')
+            raise ValueError("key_server.device_id must be this laptop's ID on the key server "
+                             '(lowercase letters, numbers and . _ -)')
         if not isinstance(secret_file, str) or not secret_file:
             raise ValueError('key_server.secret_file must be a path')
         timeout = value.get('timeout_s', 10)

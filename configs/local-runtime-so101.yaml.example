@@ -20,7 +20,7 @@ backend:
     http_timeout_seconds: 30
 key_server:
   url: http://colosseum-keys:9180
-  device_id: so101-station-i
+  device_id: PER_STATION  # this laptop's ID on the key server's Laptops page
   secret_file: ~/.config/colosseum/key.secret
 models:
   # url, revision, control_hz and max_horizon must match the Router registration exactly.

@@ -46,7 +46,7 @@ backend:
       checkpoint: dreamlabs/dream-1-beta
 key_server:
   url: http://colosseum-keys:9180
-  device_id: yam-station-i
+  device_id: PER_STATION  # this laptop's ID on the key server's Laptops page
   secret_file: ~/.config/colosseum/key.secret
 
 models:

@@ -4,6 +4,7 @@ import base64
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
+from pathlib import Path
 import re
 import socket
 import threading
@@ -190,6 +191,20 @@ def test_config_is_strict(tmp_path, changes):
     with pytest.raises(ValueError, match='key_server') as caught:
         KeyServerConfig.from_mapping(section(tmp_path, **changes))
     assert 'inline' not in str(caught.value)
+
+
+@pytest.mark.parametrize('name', ['yam', 'so101', 'bi-so101'])
+def test_an_example_is_refused_until_its_device_id_is_set(tmp_path, name):
+    example = Path(__file__).parents[1] / f'configs/local-runtime-{name}.yaml.example'
+    raw = yaml.safe_load(example.read_text())
+    raw['key_server']['secret_file'] = str(secret_file(tmp_path))
+    path = tmp_path / 'runtime.yaml'
+    path.write_text(yaml.safe_dump(raw))
+    with pytest.raises(ValueError, match="device_id must be this laptop's ID"):
+        RuntimeConfig.from_yaml(path)
+    raw['key_server']['device_id'] = DEVICE
+    path.write_text(yaml.safe_dump(raw))
+    assert RuntimeConfig.from_yaml(path).key_server.device_id == DEVICE
 
 
 @pytest.mark.parametrize('value', [None, [], 'http://key-device'])
