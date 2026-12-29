@@ -14,6 +14,7 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 - Inference failures report where they happened (`MODEL_UPLOAD_TIMEOUT`, `MODEL_ACTIONS_REJECTED`, ...; see the README) instead of `INFERENCE_FAILED: Local inference failed`.
 - `policy_server_relay.py` never sends a timed-out request again, drops a request when the runtime stops waiting, and serves requests in parallel, so one timeout no longer causes the next.
 - Runtime and relay logs carry timestamps and a shared request ID; the relay logs connect, upload and response times.
+- `configs/local-runtime-so101.yaml` is now `configs/local-runtime-so101-remote.yaml.example`. Live `configs/local-runtime*.yaml` files and dated backups are ignored by git.
 
 ### Dependencies
 - `cryptography` (>=43), for AES-256-GCM. The Python standard library has no authenticated encryption.
@@ -21,6 +22,7 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 ### Impact on stations
 - Inference failures: Restart the relays and the runtime to use this. No config changes.
 - Key server: none without a `key_server` section, apart from installing the new dependency. With it, a trial does not start if the key server cannot be reached or refuses the request.
+- SO-101 stations: copy `configs/local-runtime-so101.yaml` elsewhere before you update, then put it back. The update removes the tracked file.
 
 ### Impact on model owners
 - None. The new dependency is installed with the SDK.
