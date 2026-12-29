@@ -18,6 +18,7 @@ import time
 
 import numpy as np
 
+from .config_lock import hold_configs
 from .local_runtime import LocalServiceSupervisor, RuntimeConfig, load_backend
 from .backends.base import INFERENCE_CALL, InferenceCall, ModelServiceError
 from .sdk import AsyncColosseumPolicySDK, StaleObservationError
@@ -132,6 +133,7 @@ def main(argv=None) -> None:
     token = os.environ.get(args.token_env, "")
     if not token:
         parser.error(f"set the Policy Server token in ${args.token_env}")
+    hold_configs()
     runner = RemotePolicyRunner.create(RuntimeConfig.from_yaml(args.config), args.model, router_url=args.router,
                                        token=token, policy_id=args.policy_id,
                                        ping_interval=args.ping_interval, ping_timeout=args.ping_timeout)

@@ -49,3 +49,9 @@ def fake_agy(tmp_path, monkeypatch):
         monkeypatch.setenv('FAKE_AGY_REPLIES', json.dumps(list(items)))
     replies(agy_envelope())
     return script, (lambda: json.loads(log.read_text()) if log.exists() else []), replies
+
+
+@pytest.fixture(autouse=True)
+def no_config_sync(monkeypatch, tmp_path):
+    """Entry points called inside a test must not start the test run again through a colosseum-sync on this computer."""
+    monkeypatch.setattr("colosseum_policy_server.config_lock.SYNC", tmp_path / "no-colosseum-sync")

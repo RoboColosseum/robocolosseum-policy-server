@@ -9,6 +9,7 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 - Dream-1 uses the key server too (provider `dream`), and a key that Dream refuses is reported to it.
 - When the key server has no key or cannot be reached, the workstation's own key is used. A paused key or a blocked workstation still stops the trial.
 - `python -m colosseum_policy_server.key_status` lists which configured LLMs have an enabled key on the key server.
+- On a station with config sync, `colosseum-policy-local` and `colosseum-policy-remote` hold colosseum-sync's lock, so the config files cannot change while they run. An update that a power cut left half done is undone before they read a config. Nothing changes on other computers.
 
 ### Changed
 - Inference failures report where they happened (`MODEL_UPLOAD_TIMEOUT`, `MODEL_ACTIONS_REJECTED`, ...; see the README) instead of `INFERENCE_FAILED: Local inference failed`.

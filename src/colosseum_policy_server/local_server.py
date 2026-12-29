@@ -8,6 +8,7 @@ import signal
 
 from websockets.asyncio.server import serve
 
+from .config_lock import hold_configs
 from .local_runtime import LocalPolicyRuntime, RuntimeConfig
 
 
@@ -43,6 +44,7 @@ def main() -> None:
     parser.add_argument("--config", default="configs/local-runtime.yaml", help="YAML local runtime configuration (default: configs/local-runtime.yaml)")
     parser.add_argument("--robot", metavar="ROBOT", help="Select an installed robot backend (for example droid or yam)")
     args = parser.parse_args()
+    hold_configs()
     try:
         asyncio.run(run(configured_runtime(args.config, args.robot)))
     except KeyboardInterrupt:
