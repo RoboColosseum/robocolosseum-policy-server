@@ -52,10 +52,22 @@ def response(wire, name="move_joints", arguments=None):
         dict(id="call1", type="function", function=dict(name=name, arguments=json.dumps(args)))]))])
 
 
+def with_mock(kwargs, handler):
+    """Route the agent's HTTP to handler, under any transport the backend set (e.g. GPT reasoning summaries)."""
+    mock = httpx.MockTransport(handler)
+    transport = kwargs.get("transport")
+    if transport is None:
+        kwargs["transport"] = mock
+    else:
+        transport._inner.close()
+        transport._inner = mock
+    return kwargs
+
+
 def factory(handler):
     def build(**kwargs):
         kwargs.setdefault("env", {"OPENAI_API_KEY": "test", "XAI_API_KEY": "test", "ANTHROPIC_API_KEY": "test"})
-        return LLMAgentPolicy(**kwargs, transport=httpx.MockTransport(handler))
+        return LLMAgentPolicy(**with_mock(kwargs, handler))
     return build
 
 
