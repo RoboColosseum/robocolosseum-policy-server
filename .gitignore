@@ -1,12 +1,16 @@
-.venv/
+.venv
 __pycache__/
 *.py[cod]
 .pytest_cache/
 dist/
 *.egg-info/
 configs/policy.yaml
-configs/local-runtime-yam-*.yaml
-configs/local-runtime-bi-so101.yaml
+# Live station configs; the examples are tracked
+configs/local-runtime*.yaml
+!configs/local-runtime-*-example.yaml
+*.bak
+*.bak-*
+.DS_Store
 agent-logs/
 local-policy-logs/
 local-receipts.jsonl
