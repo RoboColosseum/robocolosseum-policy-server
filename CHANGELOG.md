@@ -25,7 +25,7 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 - Inference failures: Restart the relays and the runtime to use this. No config changes.
 - Key server: none without a `key_server` section, apart from installing the new dependency. With it, a trial does not start if the key server cannot be reached or refuses the request.
 - SO-101 stations: copy `configs/local-runtime-so101.yaml` elsewhere before you update, then put it back. The update removes the tracked file.
-- None for other models. An older Client refuses to start an `optimist_yam` trial (`Unsupported observation_extras`).
+- Optimist: none for other models. An older Client refuses to start an `optimist_yam` trial (`Unsupported observation_extras`).
 
 ### Impact on model owners
 - None. The new dependency is installed with the SDK.

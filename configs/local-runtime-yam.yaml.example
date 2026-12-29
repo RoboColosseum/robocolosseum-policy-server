@@ -126,7 +126,7 @@ models:
     backend_options:
       robot_type: yam
       adapter: pi05_yam
-  # Optimist is left out: fix/inference-errors has no optimist_yam adapter.
+  # Optimist: add its entry from local-runtime-yam-optimist.yaml.example.
   # Dream-1 (Router identity as in the yam-local-eval-setup reference): served inside this Policy
   # Server (endpoint = its own port) through Dream's cloud API; no GPU or worker needed.
   - name: dream-1
