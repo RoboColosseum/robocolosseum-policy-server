@@ -53,10 +53,18 @@ def test_reads_no_config_when_config_sync_refuses(tmp_path, arguments):
     assert "may not fit together" in done.stderr and "FileNotFoundError" not in done.stderr
 
 
-@pytest.mark.parametrize("sync, warns", [("", False), ("#!/bin/sh\necho used > $HOME/launched\n", True)])
-def test_runs_as_before_without_config_sync_or_with_an_old_one(tmp_path, sync, warns):
+def test_runs_as_before_without_config_sync(tmp_path):
+    done, launched = run(tmp_path, PROGRAMS[0], "")
+    assert not launched and "FileNotFoundError" in done.stderr
+
+
+@pytest.mark.parametrize("sync", ["", "#!/no/such/python\n", "#!/bin/sh\necho launch is unknown >&2; exit 2\n"], ids=["gone", "broken", "too old"])
+def test_reads_no_config_when_config_sync_is_installed_but_its_command_does_not_work(tmp_path, sync):
+    (tmp_path / ".config/colosseum").mkdir(parents=True)
+    (tmp_path / ".config/colosseum/sync.json").write_text("{}")
     done, launched = run(tmp_path, PROGRAMS[0], sync)
-    assert not launched and "FileNotFoundError" in done.stderr and ("too old" in done.stderr) is warns
+    assert not launched and done.returncode != 0 and "no such config.yaml" not in done.stderr
+    assert sync or "Install config sync again" in done.stderr
 
 
 def test_a_program_started_by_another_one_holds_the_configs_itself(tmp_path):
