@@ -14,8 +14,8 @@ from inspect_robots.types import Action, ActionChunk
 from colosseum_policy_server import colosseum_pb2 as pb
 from colosseum_policy_server.backends.base import LocalModel
 from colosseum_policy_server.backends.inspect_agent import InspectAgentBackend
-from colosseum_policy_server.local_runtime import RuntimeConfig
 from colosseum_policy_server.model_adapters.robots import llm_robot_contract
+from example_configs import load_example
 
 CONFIG = Path(__file__).parents[1] / 'configs/local-runtime-bi-so101.yaml.example'
 LOW = [-120, -104, -98, -102, -180] * 2
@@ -146,7 +146,7 @@ def test_model_contract_is_checked(tmp_path, changes, error):
 
 
 def test_example_descriptors_match_router_registrations():
-    config = RuntimeConfig.from_yaml(CONFIG)
+    config = load_example(CONFIG)
     descriptors = {item.name: (item.model_type, item.url, item.revision, item.action_space, item.action_dim,
                                item.control_hz, item.max_horizon, item.backend_options['robot_type'])
                    for item in config.models.values()}
@@ -177,7 +177,7 @@ def test_example_descriptors_match_router_registrations():
 async def test_example_routes_every_llm(tmp_path, fake_agy):
     pytest.importorskip('inspect_robots_agent')
     from colosseum_policy_server.backends.auto import AutoBackend
-    config = RuntimeConfig.from_yaml(CONFIG)
+    config = load_example(CONFIG)
     backend = AutoBackend({'llm': options(tmp_path)})
     llms = [item for item in config.models.values() if item.model_type == 'llm']
     assert {item.name for item in llms} == {'claude-fable-5-2', 'gpt-6-2-astra', 'gpt-6-3-astra', 'gemini-4-neon',

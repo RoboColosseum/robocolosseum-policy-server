@@ -12,8 +12,8 @@ import pytest
 from colosseum_policy_server import colosseum_pb2 as pb
 from colosseum_policy_server.backends import dreamlabs
 from colosseum_policy_server.backends.auto import AutoBackend
-from colosseum_policy_server.local_runtime import RuntimeConfig
 from colosseum_policy_server.tensors import tensor_from_numpy
+from example_configs import load_example
 
 CONFIG = Path(__file__).parents[1] / 'configs/local-runtime-bi-so101.yaml.example'
 POLICY = {'checkpoint': 'dreamlabs/dream-1-beta', 'strict': False, 'action_hz': 20, 'robot': 'other_embodiment',
@@ -29,7 +29,7 @@ POLICY = {'checkpoint': 'dreamlabs/dream-1-beta', 'strict': False, 'action_hz': 
 
 
 def dream_model():
-    config = RuntimeConfig.from_yaml(CONFIG)
+    config = load_example(CONFIG)
     return config, next(item for item in config.models.values() if item.name == 'dream-1')
 
 
