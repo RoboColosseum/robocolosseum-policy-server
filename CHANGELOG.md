@@ -6,6 +6,7 @@ All notable changes are listed here. See `VERSIONING.md` for the versioning rule
 
 ### Added
 - `adapter: optimist_yam` for `CMU-AIRe/Optimist` on YAM. It asks the Client for `history` and forwards it, and all camera frames as JPEG, to the model service. Release together with the matching Client.
+- `adapter: praxis_yam` for `runwayml/praxis-1-yam` on YAM, served over HTTP `/act` by its own model service.
 
 ### Impact on stations
 - None for other models. An older Client refuses to start an `optimist_yam` trial (`Unsupported observation_extras`).

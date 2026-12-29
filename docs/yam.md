@@ -312,6 +312,12 @@ grasp poses and back, and answers with absolute 14-D joint targets like the othe
 Use `configs/local-runtime-yam-optimist.yaml.example`, and set `start_poses` for this
 model in the Client config: joint zero is an IK singularity.
 
+## Praxis YAM
+
+`runwayml/praxis-1-yam` runs in its own model service, which speaks the same HTTP `/act`
+protocol as the models above. Use `adapter: praxis_yam` with 14-D `joint_position` at
+30 Hz, `max_horizon: 41`, and a loopback `endpoint`.
+
 ## G05 YAM
 
 `RoboColosseum/G05-MolmoAct2-YAM` at
