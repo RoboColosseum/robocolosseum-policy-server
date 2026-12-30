@@ -60,8 +60,8 @@ REASONING_PROVIDERS = {'alibaba', 'moonshot', 'deepseek'}
 # OpenRouter model IDs carry the vendor: qwen4-35b-a3b is qwen/qwen4-35b-a3b there.
 OPENROUTER_URL = 'https://openrouter.ai/api/v1'
 OPENROUTER_VENDORS = {'alibaba': 'qwen/', 'moonshot': 'moonshotai/', 'deepseek': 'deepseek/'}
-# OpenRouter's name for the model maker's own servers: the only provider it may route to.
-OPENROUTER_ONLY = {'alibaba': 'alibaba', 'moonshot': 'moonshotai', 'deepseek': 'deepseek'}
+# OpenRouter's name for the model maker's own servers: the only provider it may route to (None: any host).
+OPENROUTER_ONLY = {'alibaba': 'alibaba', 'moonshot': 'moonshotai', 'deepseek': None}
 
 
 def official_llm_urls(provider):

@@ -26,7 +26,7 @@ class OpenRouterTransport(httpx.BaseTransport):
     """Sends every OpenRouter request to one provider's own servers, with no fallback to another."""
 
     def __init__(self, provider, inner=None):
-        self._route = {'only': [provider], 'allow_fallbacks': False, 'require_parameters': True}
+        self._route = {'only': [provider], 'allow_fallbacks': False, 'require_parameters': True} if provider else {'require_parameters': True}
         self._inner = inner if inner is not None else httpx.HTTPTransport()
 
     def handle_request(self, request):

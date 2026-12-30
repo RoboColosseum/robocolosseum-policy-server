@@ -127,7 +127,7 @@ async def test_deepseek_through_openrouter_keeps_reasoning_and_wire_capture(tmp_
     log_id = backend.log_id
     await backend.end_session()
     assert all(body["model"] == "deepseek/" + DEEPSEEK[0]
-               and body["provider"] == {"only": ["deepseek"], **PIN} for body in requests)
+               and body["provider"] == {"require_parameters": True} for body in requests)
     assert all(turn["reasoning_details"] for turn in assistant_turns(requests[-1]))
     calls = list(tmp_path.rglob("calls.jsonl"))
     assert [p.relative_to(tmp_path).parts[-4:] for p in calls] == [("wire", log_id, "trial-e0", "calls.jsonl")]
