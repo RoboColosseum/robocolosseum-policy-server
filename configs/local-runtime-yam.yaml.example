@@ -44,6 +44,12 @@ backend:
     # read from ~/.dreamlabs/credentials, which the eval GUI's AI API keys dialog writes.
     dreamlabs:
       checkpoint: dreamlabs/dream-1-beta
+    # Macrocosm runs on a hosted model service (docs/macrocosm-yam.md); its model token comes from the key
+    # server as provider macrocosm-yam, else MACROCOSM_TOKEN. Needs the macrocosm extra. Fill in the service's
+    # endpoint and model identity on the station only.
+    macrocosm:
+      endpoint: https://<macrocosm-endpoint>
+      identity: <model-identity>
 key_server:
   url: http://colosseum-keys:9180
   device_id: yam-station-i
@@ -140,6 +146,18 @@ models:
     max_horizon: 48
     endpoint: ws://127.0.0.1:8000
     backend_options: {backend: dreamlabs, robot_type: yam}
+  # Macrocosm: served inside this Policy Server through its hosted model service; 32 steps at 15 Hz per
+  # query, played as 64 rows at 30 Hz.
+  - name: macrocosm-yam
+    model_type: vla
+    url: https://huggingface.co/NUSMAGIC/macrocosm-yam
+    revision: '0000000000000000000000000000000000000000'
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 64
+    endpoint: ws://127.0.0.1:8000
+    backend_options: {backend: macrocosm, robot_type: yam}
   # LLMs under Inspect joint control; their keys come from the Client per trial.
   - name: grok-4.7
     model_type: llm

@@ -34,7 +34,7 @@ KEY_PATH = '/v1/key'
 USAGE_PATH = '/v1/usage'
 FAILURE_PATH = '/v1/failure'
 PROVIDERS_PATH = '/v1/providers'
-PROVIDERS = frozenset({'openai', 'xai', 'anthropic', 'google', 'alibaba', 'moonshot', 'openrouter', 'dream'})
+PROVIDERS = frozenset({'openai', 'xai', 'anthropic', 'google', 'alibaba', 'moonshot', 'openrouter', 'dream', 'macrocosm-yam'})
 PLACEHOLDER = 'from-key-server'  # what the eval GUI sends when it has no key of its own to offer
 # Failures after which a key kept on this workstation is used. Not when the key is paused or this device is refused:
 # those are how the key server switches a provider or a workstation off.
@@ -195,10 +195,17 @@ def is_dream(model: Any) -> bool:
     return model.backend_options.get('backend') == 'dreamlabs'
 
 
+def is_macrocosm(model: Any) -> bool:
+    """Whether the model runs on the hosted Macrocosm service, whose model token is a provider key too."""
+    return model.backend_options.get('backend') == 'macrocosm'
+
+
 def key_provider(model: Any, backend_options: Mapping[str, Any]) -> str:
     """Name the provider whose key this session needs, as its backend will choose it."""
     if is_dream(model):
         return 'dream'
+    if is_macrocosm(model):
+        return 'macrocosm-yam'
     from .backends.inspect_agent import LLM_PROVIDERS
     from .backends.inspect_capx import PROVIDERS as CAPX_PROVIDERS, is_capx
 

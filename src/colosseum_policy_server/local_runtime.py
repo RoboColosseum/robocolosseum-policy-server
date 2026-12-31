@@ -24,7 +24,7 @@ from . import colosseum_pb2 as pb
 from .local_protocol import decode_control, encode_control
 from .backends import LocalModel, PolicyBackend
 from .backends.base import INFERENCE_CALL, InferenceCall, ModelServiceError, PolicyStopped
-from .key_client import LOCAL_KEY_CODES, PLACEHOLDER, KeyServerConfig, KeyServerError, fetch_key, is_dream, key_provider, report_failure, report_usage
+from .key_client import LOCAL_KEY_CODES, PLACEHOLDER, KeyServerConfig, KeyServerError, fetch_key, is_macrocosm, is_dream, key_provider, report_failure, report_usage
 from .token_usage import UsageMeter
 
 
@@ -194,7 +194,7 @@ class LocalPolicyRuntime:
 
         When the key server has no key or cannot be reached, the workstation's own key is used, if there is one.
         """
-        if (self.config.key_server is None or not (model.model_type == "llm" or is_dream(model))
+        if (self.config.key_server is None or not (model.model_type == "llm" or is_dream(model) or is_macrocosm(model))
                 or getattr(self.backend, "verification_only", False)
                 or request.get("auth_method", "api-key") != "api-key"):
             return None
@@ -210,6 +210,9 @@ class LocalPolicyRuntime:
             if is_dream(model):  # the Client never sends this one
                 from .backends.dreamlabs import local_key as dream_key
                 local_key = dream_key()
+            elif is_macrocosm(model):  # nor this one
+                from .backends.macrocosm import local_key as macrocosm_key
+                local_key = macrocosm_key()
             if not isinstance(local_key, str) or not local_key.strip() or local_key == PLACEHOLDER:
                 raise
             request["api_key"] = local_key
@@ -320,7 +323,7 @@ class LocalPolicyRuntime:
                                 meter = self._attach_usage(run_id, model, provider, key_last4)
                     except KeyServerError as exc:  # its text is fixed, and never holds a key or the secret
                         print(traceback.format_exc(), flush=True)
-                        await self._error(ws, run_id, "MODEL_START_FAILED", f"No {'Dream' if is_dream(model) else 'LLM'} key: {exc}")
+                        await self._error(ws, run_id, "MODEL_START_FAILED", f"No {'Dream' if is_dream(model) else 'Macrocosm' if is_macrocosm(model) else 'LLM'} key: {exc}")
                         return
                     except Exception:
                         print(traceback.format_exc(), flush=True)

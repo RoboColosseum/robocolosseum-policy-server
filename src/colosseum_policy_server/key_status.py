@@ -3,7 +3,7 @@
     python -m colosseum_policy_server.key_status --config configs/local-runtime.yaml
 
 {"models": {"<name>": {"provider": "openrouter", "status": "enabled" | "paused" | "no_key"}}}, or {"error": "<reason>"}.
-"models" holds the LLMs. Dream-1 is listed the same way under "vla_models". When the key server cannot be reached,
+"models" holds the LLMs. Dream-1 and Macrocosm are listed the same way under "vla_models". When the key server cannot be reached,
 "error" comes with both, and every status is "unreachable".
 The eval GUI runs it, so that the Router is only offered models that can start. No key is fetched.
 """
@@ -11,7 +11,7 @@ import argparse
 import asyncio
 import json
 
-from .key_client import KeyServerError, fetch_providers, is_dream, key_provider
+from .key_client import KeyServerError, fetch_providers, is_macrocosm, is_dream, key_provider
 from .local_runtime import RuntimeConfig
 
 
@@ -28,7 +28,7 @@ async def key_status(config: RuntimeConfig) -> dict:
     missing = 'unreachable' if result else 'no_key'
     models, vla_models = {}, {}
     for model in config.models.values():
-        if is_dream(model):
+        if is_dream(model) or is_macrocosm(model):
             group = vla_models
         elif model.model_type == 'llm':
             group = models
