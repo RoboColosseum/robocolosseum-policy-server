@@ -97,7 +97,8 @@ request frequency. Router YAM deployments must use the same contract; existing
 8-D Franka model deployments cannot be reused as-is. This change does not
 register or deploy Router entries.
 
-The Client supplies API keys via its existing `llm_api_keys` configuration.
+The Client supplies API keys via its existing `llm_api_keys` configuration, or
+the Policy Server fetches them from a [key server](key-server.md).
 No model worker/GPU or `inspect-robots-yam` hardware plugin is needed for this
 LLM path: the Colosseum Client owns I2RT and cameras. The Policy Server binds
 Inspect's agent to the YAM action/state description.
@@ -296,6 +297,27 @@ Restart the worker after changing the command. Startup logs show
 only the packer's `video_modality_keys` in memory; checkpoint files, image names,
 state/action order and normalization are unchanged. The training-time camera
 order is not established by this option; treat it as an A/B variant.
+
+## Optimist YAM
+
+`CMU-AIRe/Optimist` at `6670ff0ff292b6f6ed653d32a97a7099605aa971` (gated, LTX-2.x
+Community License) predicts from the last 1.5 s of camera frames and arm states, so
+`adapter: optimist_yam` asks the Client for `history` and adds it to `/act`:
+
+- `history.state`: the previous 45 states, (45, 14), oldest first, in the order of `state`;
+- `history.images`: for each of `top_cam`, `left_cam`, `right_cam`, 16 JPEG byte
+  arrays keyed by how many control steps ago the frame was taken.
+
+The current frames are JPEG byte arrays too. The first request of a trial has no `history`. The model service converts joints to
+grasp poses and back, and answers with absolute 14-D joint targets like the others.
+Use `configs/local-runtime-yam-optimist.yaml.example`, and set `start_poses` for this
+model in the Client config: joint zero is an IK singularity.
+
+## Praxis YAM
+
+`runwayml/praxis-1-yam` runs in its own model service, which speaks the same HTTP `/act`
+protocol as the models above. Use `adapter: praxis_yam` with 14-D `joint_position` at
+30 Hz, `max_horizon: 41`, and a loopback `endpoint`.
 
 ## G05 YAM
 

@@ -23,7 +23,9 @@ import yaml
 from . import colosseum_pb2 as pb
 from .local_protocol import decode_control, encode_control
 from .backends import LocalModel, PolicyBackend
-from .backends.base import PolicyStopped
+from .backends.base import INFERENCE_CALL, InferenceCall, ModelServiceError, PolicyStopped
+from .key_client import LOCAL_KEY_CODES, PLACEHOLDER, KeyServerConfig, KeyServerError, fetch_key, is_macrocosm, is_dream, key_provider, report_failure, report_usage
+from .token_usage import UsageMeter
 
 
 def load_backend(name: str, options: Mapping[str, Any]) -> PolicyBackend:
@@ -41,6 +43,7 @@ def load_backend(name: str, options: Mapping[str, Any]) -> PolicyBackend:
 @dataclass(frozen=True)
 class RuntimeConfig:
     host: str; port: int; backend_name: str; backend_options: Mapping[str, Any]; log_dir: Path; start_timeout_seconds: int; models: Mapping[str, LocalModel]
+    key_server: KeyServerConfig | None = None
 
     @classmethod
     def from_yaml(cls, path: str | Path) -> "RuntimeConfig":
@@ -62,7 +65,8 @@ class RuntimeConfig:
         timeout = raw.get("start_timeout_seconds", 180)
         if type(timeout) is not int or timeout < 1:
             raise ValueError("start_timeout_seconds must be positive")
-        return cls(host, port, backend.get("name", "auto"), dict(backend.get("options", {})), Path(str(raw.get("log_dir", "local-policy-logs"))), timeout, {model.name: model for model in models})
+        key_server = KeyServerConfig.from_mapping(raw["key_server"]) if "key_server" in raw else None
+        return cls(host, port, backend.get("name", "auto"), dict(backend.get("options", {})), Path(str(raw.get("log_dir", "local-policy-logs"))), timeout, {model.name: model for model in models}, key_server)
 
 
 _PR_SET_PDEATHSIG = 1
@@ -142,12 +146,13 @@ class LocalPolicyRuntime:
 
     @staticmethod
     def _progress(event, run_id, model, **details):
-        print(json.dumps(dict(event=event, run_id=run_id, model=model.name,
+        print(json.dumps(dict(time=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), event=event, run_id=run_id, model=model.name,
                               **details)), flush=True)
 
     async def _infer_with_progress(self, run_id, model, observation, deadline_ms):
         started = time.monotonic()
-        details = dict(step=observation.control_step, deadline_ms=deadline_ms)
+        call = InferenceCall.start(run_id, observation.control_step, deadline_ms / 1000)
+        details = dict(step=observation.control_step, deadline_ms=deadline_ms, request_id=call.request_id)
         self._progress('inference_start', run_id, model, **details)
 
         async def heartbeat():
@@ -157,18 +162,21 @@ class LocalPolicyRuntime:
                                elapsed_s=round(time.monotonic() - started, 2))
 
         reporter = asyncio.create_task(heartbeat())
+        token = INFERENCE_CALL.set(call)
         try:
             result = await asyncio.wait_for(self.backend.infer(model, observation), deadline_ms / 1000)
         except BaseException as exc:
             self._progress('inference_failed', run_id, model, **details,
                            elapsed_s=round(time.monotonic() - started, 2),
-                           error_type=type(exc).__name__)
+                           error_type=type(exc).__name__,
+                           **(dict(code=exc.code, reason=str(exc)) if isinstance(exc, ModelServiceError) else {}))
             raise
         else:
             self._progress('inference_returned', run_id, model, **details,
                            elapsed_s=round(time.monotonic() - started, 2))
             return result
         finally:
+            INFERENCE_CALL.reset(token)
             reporter.cancel()
             try:
                 await reporter
@@ -177,9 +185,82 @@ class LocalPolicyRuntime:
 
     def __init__(self, config: RuntimeConfig, backend: PolicyBackend | None = None, supervisor: LocalServiceSupervisor | None = None):
         self.config, self.backend, self.supervisor, self.lock = config, backend or load_backend(config.backend_name, config.backend_options), supervisor or LocalServiceSupervisor(config), asyncio.Lock()
+        self._reports: set[asyncio.Task] = set()
     async def _error(self, ws, run_id: str, code: str, message: str) -> None:
         payload = pb.Error(code=code, message=message, retryable=False).SerializeToString()
         await ws.send(pb.RelayFrame(protocol_version=1, type=pb.ERROR, session_id=run_id, payload=payload).SerializeToString())
+    async def _use_key_server(self, model: LocalModel, request: dict[str, Any]) -> str | None:
+        """Put the key server's key in the request; return its provider, or None when not used.
+
+        When the key server has no key or cannot be reached, the workstation's own key is used, if there is one.
+        """
+        if (self.config.key_server is None or not (model.model_type == "llm" or is_dream(model) or is_macrocosm(model))
+                or getattr(self.backend, "verification_only", False)
+                or request.get("auth_method", "api-key") != "api-key"):
+            return None
+        local_key = request.pop("api_key", None)
+        try:
+            provider = key_provider(model, self.config.backend_options)
+            request["api_key"] = await fetch_key(
+                self.config.key_server, provider=provider, model=model.name, run_id=request["run_id"])
+        except KeyServerError as exc:
+            self._progress('key_fetch_failed', request["run_id"], model, reason=exc.code, detail=str(exc))
+            if exc.code not in LOCAL_KEY_CODES:
+                raise
+            if is_dream(model):  # the Client never sends this one
+                from .backends.dreamlabs import local_key as dream_key
+                local_key = dream_key()
+            elif is_macrocosm(model):  # nor this one
+                from .backends.macrocosm import local_key as macrocosm_key
+                local_key = macrocosm_key()
+            if not isinstance(local_key, str) or not local_key.strip() or local_key == PLACEHOLDER:
+                raise
+            request["api_key"] = local_key
+            self._progress('local_key_used', request["run_id"], model, reason=exc.code)
+            return None  # not the key server's key, so nothing is reported to it
+        self._progress('key_fetched', request["run_id"], model, provider=provider)
+        return provider
+
+    def _attach_usage(self, run_id: str, model: LocalModel, provider: str, key_last4: str) -> UsageMeter | None:
+        """Watch the session's model calls: refused ones are reported at once, tokens at the end."""
+        loop = asyncio.get_running_loop()
+        identity = dict(provider=provider, model=model.name, run_id=run_id)
+
+        def on_refused(status: int, reply: Any) -> None:  # called from the model call's thread
+            loop.call_soon_threadsafe(lambda: self._report(
+                'failure', run_id, model, dict(status=status),
+                report_failure(self.config.key_server, **identity, key_last4=key_last4, status=status, reply=reply)))
+
+        try:
+            meter = UsageMeter(on_refused)
+            attach = getattr(self.backend, "attach_usage", None)
+            if attach is not None and attach(meter):
+                return meter
+            self._progress('usage_unavailable', run_id, model)
+        except Exception as exc:
+            self._progress('usage_unavailable', run_id, model, error_type=type(exc).__name__)
+        return None
+
+    def _report(self, kind: str, run_id: str, model: LocalModel, details: Mapping[str, int], sending) -> None:
+        """Await a key server report in the background, so that no model call or trial waits for it."""
+        async def send():
+            try:
+                await sending
+            except Exception as exc:
+                reason = exc.code if isinstance(exc, KeyServerError) else type(exc).__name__
+                self._progress(f'{kind}_report_failed', run_id, model, reason=reason, **details)
+            else:
+                self._progress(f'{kind}_reported', run_id, model, **details)
+
+        task = asyncio.create_task(send())
+        self._reports.add(task)
+        task.add_done_callback(self._reports.discard)
+
+    async def finish_reports(self, timeout_s: float = 3.0) -> None:
+        """Give reports still being sent a moment before the server exits."""
+        if self._reports:
+            await asyncio.wait(set(self._reports), timeout=timeout_s)
+
     async def handle(self, ws) -> None:
         run_id = ""
         try:
@@ -226,15 +307,24 @@ class LocalPolicyRuntime:
                 raise ValueError("Loopback backend requires test: true")
             async with self.lock:
                 self._progress('model_start', run_id, model)
+                provider = meter = None
                 try:
                     try:
                         await self.supervisor.activate(model)
                         start = getattr(self.backend, "start_session", None)
                         if start is not None:
                             try:
+                                provider = await self._use_key_server(model, request)
+                                key_last4 = request["api_key"][-4:] if provider is not None else ""
                                 await start(model, request)
                             finally:
                                 request.pop("api_key", None)
+                            if provider is not None:
+                                meter = self._attach_usage(run_id, model, provider, key_last4)
+                    except KeyServerError as exc:  # its text is fixed, and never holds a key or the secret
+                        print(traceback.format_exc(), flush=True)
+                        await self._error(ws, run_id, "MODEL_START_FAILED", f"No {'Dream' if is_dream(model) else 'Macrocosm' if is_macrocosm(model) else 'LLM'} key: {exc}")
+                        return
                     except Exception:
                         print(traceback.format_exc(), flush=True)
                         await self._error(ws, run_id, "MODEL_START_FAILED", "Model startup failed")
@@ -249,15 +339,24 @@ class LocalPolicyRuntime:
                             **dict(request['model']), 'action_space': 'eef_abs_pose'}})
                     recording_features = json.loads(ready.get('message') or '{}')
                     recording_features['roboeval_evidence_v1'] = True
+                    if 'history' in (getattr(self.backend, 'observation_extras', None) or ()):
+                        recording_features['observation_extras'] = ['history']
                     ready['message'] = json.dumps(recording_features)
                     await ws.send(encode_control(ready))
                     self._progress('model_ready', run_id, model)
                     await self._serve(ws, run_id, model)
                 finally:
                     end = getattr(self.backend, "end_session", None)
-                    if end is not None:
-                        await end()
-                    await self.supervisor.stop()
+                    try:
+                        if end is not None:
+                            await end()
+                        await self.supervisor.stop()
+                    finally:
+                        # After end(): it waits for a model call that is still running.
+                        if meter is not None and meter.totals["calls"]:
+                            totals = dict(meter.totals)
+                            self._report('usage', run_id, model, totals, report_usage(
+                                self.config.key_server, provider=provider, model=model.name, run_id=run_id, totals=totals))
         except Exception: print(traceback.format_exc(), flush=True); await self._error(ws, run_id, "INVALID_REQUEST", "Invalid local policy request")
     async def _serve(self, ws, run_id: str, model: LocalModel) -> None:
         sequence = 1
@@ -323,7 +422,13 @@ class LocalPolicyRuntime:
             try:
                 output = await self._infer_with_progress(run_id, model, observation, frame.deadline_ms)
                 actions = np.asarray(output["actions"] if isinstance(output, Mapping) else output, dtype=np.float32)
-            except asyncio.TimeoutError: await self._error(ws, run_id, "INFERENCE_TIMEOUT", "Local inference exceeded its deadline"); return
+            except asyncio.TimeoutError:
+                await self._error(ws, run_id, "INFERENCE_TIMEOUT", f"No actions within the {frame.deadline_ms / 1000:g}s deadline")
+                return
+            except ModelServiceError as exc:
+                print(traceback.format_exc(), flush=True)
+                await self._error(ws, run_id, exc.code, exc.message)
+                return
             except PolicyStopped as exc:
                 await self._error(ws, run_id, "POLICY_STOPPED", f"Agent requested {exc.reason}; operator scoring is required")
                 return
@@ -333,7 +438,8 @@ class LocalPolicyRuntime:
                     await self._error(ws, run_id, 'INFERENCE_SESSION_EXPIRED',
                                       'Dream model session expired server-side; recovery retry failed. Restart the trial.')
                 else:
-                    await self._error(ws, run_id, 'INFERENCE_FAILED', 'Local inference failed')
+                    await self._error(ws, run_id, 'INFERENCE_FAILED',
+                                      f'The policy server hit an unexpected {type(exc).__name__}; see its log')
                 return
             internal_dim = getattr(self.backend, "internal_action_dim", None) or model.action_dim
             if actions.ndim != 2 or not 1 <= actions.shape[0] <= model.max_horizon or actions.shape[1] != internal_dim or not np.isfinite(actions).all(): await self._error(ws, run_id, "INVALID_REQUEST", "Backend returned an invalid action array"); return

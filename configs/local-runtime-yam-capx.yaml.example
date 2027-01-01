@@ -53,6 +53,12 @@ backend:
       #   right: [0.0, -0.30, 0.0, 0.0]
       # Optional rig notes (Markdown) appended to the CaP-X prompt.
       # prior_learnings: /absolute/path/to/yam-capx-rig-notes.md
+# Optional: fetch LLM keys from a central key server instead of the Client (docs/key-server.md).
+# key_server:
+#   url: http://<key-device>:9180
+#   device_id: yam-station-1
+#   secret_file: ~/.config/colosseum/key.secret  # chmod 600
+#   timeout_s: 10
 models:
   # Names, URLs, revisions, the 14-D joint contract and max_horizon must match
   # the Router registration of each model for YAM.

@@ -1,5 +1,5 @@
-"""Dream Labs backend: a Dream model on a bimanual YAM, a bimanual SO-ARM101 or a Franka (DROID) through the public `dreamlabs-client`
-library.
+"""Dream Labs backend: a Dream model on a bimanual YAM, a bimanual SO-ARM101, a single SO-ARM101 or a Franka (DROID)
+through the public `dreamlabs-client` library.
 
 How a trial runs:
 - start_session() opens one model session; end_session() closes it.
@@ -23,15 +23,33 @@ left wrist camera black) and turns Dream's 0-1 open grip into DROID's 1-closed c
 hysteresis, because DROID's `execute()` snaps the grip at 0.5 and Dream's ~0.43 pre-grasp would close it in mid-air.
 From Dream Labs' fix of 19 Dec 2026 (`franka_droid_dreamlabs_fix.py`, Option A); needs `dreamlabs` 1.0.67 or newer.
 
-The API key is read by the dream client itself, from `DREAM_API_KEY` or `~/.dreamlabs/credentials`.
+On a single SO-ARM101 (`robot_type: so101`) the wire is `_SingleArmSo101Wire` (`dreamlabs_so101`): the arm drives the
+right side of a one-arm arm file built from Dream's `so101_faas_right.urdf`, the left side is parked, and the plan
+plays at 30 Hz (`plan_hz`) with no planner hold.
+
+On SO-ARM101 arms, single or a pair, each arm's targets are limited on their way to the Client (docs/so101.md):
+- no joint target moves more than `max_step_deg` in one Client step (`limit_steps`), the arm's joints slowed
+  together so its hand keeps its direction; its gripper is not limited;
+- a plan that starts more than `max_step_deg` from the arm's last command is eased in over at least 16 rows
+  (`blend_chunk`): when the arm trails its command, Dream starts the next plan from where the arm was;
+- no joint target leads its measured joint by more than `max_lead_deg` (`cap_lead`), so a blocked arm does not
+  spring after a target that kept moving.
+`raw_log_dir` writes the model's answers as they came, one JSON line per reply. The YAM has none of these.
+
+The API key comes from the key server when one is configured. Otherwise the dream client reads it itself, from
+`DREAM_API_KEY` or `~/.dreamlabs/credentials`.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
 import copy
+import datetime
 import http.client
 import importlib.util
+import json
+import math
+import pathlib
 import ssl
 import threading
 import time
@@ -43,6 +61,7 @@ from .. import colosseum_pb2 as pb
 from ..model_adapters.bounds import check_bounds
 from ..model_adapters.observation import _rgb, _state
 from ..model_adapters.robots import canonical_robot
+from .dreamlabs_so101 import _SingleArmSo101Wire
 
 # Fixed by the model's inputs: frames are center-cropped to 16:9, never squished, then sized to FRAME_SIZE.
 FRAME_SIZE = (640, 360)
@@ -79,9 +98,12 @@ FRANKA_BODY = {
 }
 # Per-robot playback defaults that differ from the YAM ones: Dream Labs found hold_asks=3 stalls Franka chunks
 # 4.5-9 s, so the Franka plays at 20 Hz with no hold and lets the dream client prefetch.
-ROBOT_DEFAULTS = {"franka": {"hold_asks": 0, "plan_hz": 20}}
+# A single SO-ARM101 plays the plan at 30 Hz and skips the planner hold (dreamlabs_so101).
+ROBOT_DEFAULTS = {"franka": {"hold_asks": 0, "plan_hz": 20}, "so101": {"hold_asks": 0, "plan_hz": 30}}
 IK_WAIT_S = 60.0
-ROBOTS = ("yam", "bi_so101", "franka")
+ROBOTS = ("yam", "bi_so101", "franka", "so101")
+# The robots whose targets are limited (MAX_STEP_DEG, MAX_LEAD_DEG) and whose replies raw_log_dir logs.
+SO101_ROBOTS = ("so101", "bi_so101")
 
 # Defaults of the backend options of the same name in lower case (configs/local-runtime-yam-dreamlabs.yaml.example).
 # Model rows per second, as Dream Labs' YAM stations play them, ramping linearly from one row to the next.
@@ -98,6 +120,13 @@ HOLD_ASKS = 3
 HOLD_PERIOD_S = 2.4
 # Additional attempts per error family; the caller's inference deadline bounds the whole recovery.
 RETRY_DELAYS_S = (0.5, 1.0, 2.0)
+# SO-ARM101 arms only. The most a joint target moves in one Client step, degrees: 4 at 30 Hz is 120 degrees a second.
+# 0 turns off this limit and the easing between plans.
+MAX_STEP_DEG = 4.0
+# A plan that starts more than max_step_deg from the last command is eased in over at least this many of its rows.
+BLEND_ROWS = 16
+# SO-ARM101 arms only. The most a joint target leads the measured joint, degrees; 0 turns it off.
+MAX_LEAD_DEG = 20.0
 
 
 def _transient_transport_error(error: BaseException) -> bool:
@@ -154,6 +183,76 @@ def _model_inputs(observation: pb.Observation):
              "state.arm_l.joint_pos": joints[:6].tolist(), "state.arm_l.gripper_pos": grippers[:1].tolist(),
              "state.arm_r.joint_pos": joints[6:].tolist(), "state.arm_r.gripper_pos": grippers[1:].tolist()}
     return frames, state
+
+
+def _arm_joints(action_dim: int) -> list[np.ndarray]:
+    """Each SO-ARM101 arm's joint columns in a Client action: per arm, its five joints, then its gripper."""
+    width = SO101_JOINTS + 1
+    return [np.arange(arm * width, arm * width + SO101_JOINTS) for arm in range(action_dim // width)]
+
+
+def limit_steps(targets: np.ndarray, previous: np.ndarray, arms, max_step: float) -> tuple[np.ndarray, int]:
+    """Return the targets with no joint moving more than max_step from the target before, and how many were cut.
+
+    `previous` is the target before the first. An arm whose largest joint step is over the limit has all its joint
+    steps scaled down together, so its hand keeps its direction; grippers, and the other arm, keep their targets.
+    """
+    out = np.array(targets, dtype=np.float64)
+    before = np.asarray(previous, dtype=np.float64)
+    shortened = 0
+    for row in out:
+        cut = False
+        for joints in arms:
+            step = row[joints] - before[joints]
+            largest = np.abs(step).max()
+            if largest > max_step:
+                row[joints] = before[joints] + step * (max_step / largest)
+                cut = True
+        shortened += cut
+        before = row
+    return out.astype(np.float32), shortened
+
+
+def blend_chunk(chunk: np.ndarray, start_row: float, last: np.ndarray, arms, max_step: float,
+                min_rows: int = BLEND_ROWS) -> tuple[np.ndarray, bool]:
+    """Return a new chunk eased in from the last command, and whether any arm was eased.
+
+    `start_row` is the (fractional) row the arms take the chunk over at. An arm whose joints there are more than
+    max_step from `last` gets that gap added back and faded out linearly over at least min_rows rows, more when the
+    gap is over min_rows steps of max_step, so the arm meets no jump. Grippers are not eased.
+    """
+    out = np.array(chunk, dtype=np.float64)
+    below = int(math.floor(start_row))
+    above = min(below + 1, len(out) - 1)
+    start = out[below] + (start_row - below) * (out[above] - out[below])
+    after = np.arange(len(out)) - start_row  # rows since the takeover
+    eased = False
+    for joints in arms:
+        gap = np.asarray(last, dtype=np.float64)[joints] - start[joints]
+        largest = np.abs(gap).max()
+        if largest <= max_step:
+            continue
+        rows = max(min_rows, math.ceil(largest / max_step))
+        fade = np.clip(1 - after / rows, 0, None)  # 1 at the takeover row, 0 from `rows` rows after it
+        out[:, joints] += fade[:, None] * gap
+        eased = True
+    return out.astype(np.float32), eased
+
+
+def cap_lead(targets: np.ndarray, measured: np.ndarray, arms, max_lead: float) -> np.ndarray:
+    """Return the targets with no joint more than max_lead from its measured angle; grippers are not capped."""
+    out = np.array(targets, dtype=np.float32)
+    joints = np.concatenate(arms)
+    out[:, joints] = np.clip(out[:, joints], measured[joints] - max_lead, measured[joints] + max_lead)
+    return out
+
+
+def _degrees_option(options, name: str, default: float) -> float:
+    """A limit option in degrees: a finite number, 0 or more."""
+    value = options.get(name, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a number of degrees, 0 or more, got {value!r}")
+    return float(value)
 
 
 def _chunk_from_reply(reply) -> np.ndarray:
@@ -345,6 +444,15 @@ class _FrankaWire:
                               float(np.clip(1.0 - target[FRANKA_JOINTS], 0.0, 1.0))]}
 
 
+def local_key() -> str | None:
+    """The key the dream client finds on this workstation, or None."""
+    try:
+        from dream import credentials
+        return credentials.load().api_key
+    except Exception:  # not installed, or an unreadable file; the message could quote the file
+        return None
+
+
 class DreamLabsBackend:
     """One trial's dream client session and the chunk the arms are playing.
 
@@ -366,19 +474,39 @@ class DreamLabsBackend:
         self.hold_asks = options.get("hold_asks", defaults.get("hold_asks", HOLD_ASKS))
         self.hold_period_s = options.get("hold_period_s", HOLD_PERIOD_S)
         if robot not in ROBOTS:
-            raise ValueError(f"dreamlabs backend supports robot_type {' or '.join(ROBOTS)}, not {robot!r}")
+            raise ValueError(f"dreamlabs backend supports robot_type {', '.join(ROBOTS)}, not {robot!r}")
+        # SO-ARM101 arms only; the YAM ignores them.
+        self.max_step_deg = _degrees_option(options, "max_step_deg", MAX_STEP_DEG)
+        self.max_lead_deg = _degrees_option(options, "max_lead_deg", MAX_LEAD_DEG)
+        raw_log_dir = options.get("raw_log_dir")
+        self.raw_log_dir = pathlib.Path(str(raw_log_dir)).expanduser() if raw_log_dir else None
         self.options = options
         self._use_robot(robot)
         self.client = None
+        self.meter = None  # told when Dream refuses a key that came from the key server
         self.startup_task = None
         self.request = None
         self.played_s = 0.0
         self._retry_stop = threading.Event()
+        self._reset_limits()
+
+    def _reset_limits(self) -> None:
+        """Clear a session's limit counts, measured state and raw log."""
+        self.shortened = 0  # Client steps a joint target was cut short in
+        self.eased = 0  # chunks eased in from the last command
+        self.measured = None  # the last observation's joints and grippers, in Client action order
+        self.asked_measured = None  # the same, for the observation of the request in flight
+        self._raw_log = None  # the open raw log; False once it failed this session
 
     def _use_robot(self, robot: str) -> None:
         """Select the wire for the session's robot; the YAM wire is the module's own functions, unchanged."""
         self.robot = robot
-        if robot == "bi_so101":
+        if robot == "so101":
+            wire = _SingleArmSo101Wire(self.options)
+            self._wire = wire
+            self._inputs, self._chunk, self._commanded = wire.inputs, wire.chunk, wire.commanded
+            self.action_dim = 6
+        elif robot == "bi_so101":
             wire = _So101Wire(self.options)
             self._inputs, self._chunk, self._commanded = wire.inputs, wire.chunk, wire.commanded
             self.action_dim = 2 * (SO101_JOINTS + 1)
@@ -391,9 +519,15 @@ class DreamLabsBackend:
             self._chunk = lambda reply: _chunk_from_reply(reply)
             self._commanded = lambda last: {"q_l_chunk": last[:7].tolist(), "q_r_chunk": last[7:].tolist()}
             self.action_dim = 14
+        # The joint columns the limits apply to, one array per arm; none on the YAM.
+        self._arms = _arm_joints(self.action_dim) if robot in SO101_ROBOTS else []
+        # The raw log keeps the model's answers for the arms that run: a single arm is Dream's right side.
+        self._logged_sides = ("action.right_",) if robot == "so101" else ("action.left_", "action.right_")
 
     def _policy_config(self) -> dict:
         """The dream client's session config for the robot."""
+        if self.robot == "so101":
+            return self._wire.policy_config(self.checkpoint, self.plan_hz)
         config = {"checkpoint": self.checkpoint, "strict": False, "action_hz": self.plan_hz}
         if self.robot == "bi_so101":
             # A model trained on YAM arms, on another arm: the client sends it each hand's pose and solves its
@@ -417,17 +551,16 @@ class DreamLabsBackend:
         if configured is not None and canonical_robot(configured) != robot:
             raise ValueError("Client robot_type does not match the configured model")
         if robot not in ROBOTS:
-            raise ValueError(f"dreamlabs backend supports robot_type {' or '.join(ROBOTS)}, not {robot!r}")
+            raise ValueError(f"dreamlabs backend supports robot_type {', '.join(ROBOTS)}, not {robot!r}")
         self._use_robot(robot)
         if model.action_space != "joint_position" or model.action_dim != self.action_dim:
-            raise ValueError({"yam": "dreamlabs backend requires 14-D YAM joint_position",
-                              "bi_so101": "dreamlabs backend requires 12-D bimanual SO101 joint_position",
-                              "franka": "dreamlabs backend requires 8-D Franka joint_position"}[robot])
+            body = {"yam": "YAM", "bi_so101": "bimanual SO101", "so101": "SO101", "franka": "Franka"}.get(robot, robot)
+            raise ValueError(f"dreamlabs backend requires {self.action_dim}-D {body} joint_position")
         if model.max_horizon < self.rows_per_call:
             raise ValueError(f"dreamlabs backend requires max_horizon of at least {self.rows_per_call}")
-        if robot == "bi_so101" and not _dream_ik_installed():
+        if robot in ("bi_so101", "so101") and not _dream_ik_installed():
             raise RuntimeError(
-                "Dream-1 on a bimanual SO-ARM101 needs Dream's IK (`dream_ik`), which the `dreamlabs` library ships "
+                "Dream-1 on SO-ARM101 arms needs Dream's IK (`dream_ik`), which the `dreamlabs` library ships "
                 "for Python 3.11 or newer; in this environment run: uv pip install 'dreamlabs==1.0.37' "
                 "(see docs/bi-so101.md)")
         if robot == "franka" and not _dream_ik_installed():
@@ -441,14 +574,17 @@ class DreamLabsBackend:
         self.control_hz = model.control_hz
         # The most plan time one call may add, so a stalled Client resumes the plan where its arms stopped.
         self.max_advance_s = 2 * self.rows_per_call / model.control_hz
-        self.client = dream.DreamClient()
+        self.meter = None
+        key = request.get("api_key")  # set when the Policy Server has a key server
+        self.client = dream.DreamClient(api_key=key) if key else dream.DreamClient()
         # action_hz times the client's prefetch in rows of the plan.
         self.startup_task = asyncio.create_task(asyncio.to_thread(self.client.policy, self._policy_config()))
         # Cancelling preparation cannot stop its SDK thread. Keep the task alive
         # so end_session can wait for it before closing anything it creates.
         await asyncio.shield(self.startup_task)
-        if robot == "franka" and hasattr(self.client, "wait_for_ik"):
-            # Dream Labs: let the client's IK warm up before the first observation, or the first chunk stalls.
+        if robot in ("franka", "so101") and hasattr(self.client, "wait_for_ik"):
+            # Dream Labs: let the client's IK warm up before the first observation, or the first chunk stalls. On an
+            # SO-ARM101 its trajectory solve compiles for up to ~20 s.
             await asyncio.to_thread(self.client.wait_for_ik, IK_WAIT_S)
         self.plan_s = 0.0
         self.playing_since = None  # wall time the arms started the last call's targets; None while they wait
@@ -461,6 +597,13 @@ class DreamLabsBackend:
         self.asked_plan_s = 0.0  # plan time of the request's observation
         self.replies = 0
         self.last_target = None  # what the arms were last commanded
+        self._close_raw_log()  # a session that never ended
+        self._reset_limits()
+
+    def attach_usage(self, meter) -> bool:
+        """Report a refused key to the meter. Dream's replies have no token usage to count."""
+        self.meter = meter
+        return True
 
     async def infer(self, model: LocalModel, observation: pb.Observation) -> np.ndarray:
         """Return the targets of the Client's next rows_per_call steps, requesting the next chunk when it is due."""
@@ -471,12 +614,16 @@ class DreamLabsBackend:
             self._advance_plan(now)
             self._install_reply()
             self.client.set_observation(*self._inputs(observation), timestamp=now)
+            if self._arms:
+                self.measured = self._measured(observation)
             if self.replies == 0 and self.request is None:
                 await self._hold_for_planner()
             due = self._next_chunk_due(now)
             if self.request is None and due:
                 self._ask(now)
             targets = await self._wait_for_targets()
+            if self._arms:
+                targets = self._limit(targets)
             self.last_target = targets[-1]
             return targets
         except BaseException:
@@ -509,6 +656,10 @@ class DreamLabsBackend:
         if self.played_s:
             print(f"dreamlabs: played {self.plan_s * self.plan_hz:.0f} plan rows in {self.played_s:.1f} s of play, "
                   f"{self.plan_s * self.plan_hz / self.played_s:.1f} rows/s", flush=True)
+        if self._arms and self.max_step_deg:
+            print(f"dreamlabs: shortened {self.shortened} steps to {self.max_step_deg:g} degrees and eased in "
+                  f"{self.eased} chunks", flush=True)
+        self._close_raw_log()
         print(f"dreamlabs: closing session {self.client.session_id}", flush=True)
         await asyncio.to_thread(self.client.close)
         self.client = None
@@ -551,9 +702,10 @@ class DreamLabsBackend:
         commanded = None if last is None else self._commanded(last)
         self.request = asyncio.create_task(asyncio.to_thread(self._get_action, commanded))
         self.asked_at, self.asked_plan_s = now, self.plan_s
+        self.asked_measured = self.measured
 
     def _get_action(self, commanded):
-        from dream.errors import DreamProtocolError, DreamSessionExpired
+        from dream.errors import DreamAuthError, DreamProtocolError, DreamSessionExpired
 
         retries = {'transport': 0, 'session': 0}
         while True:
@@ -561,6 +713,10 @@ class DreamLabsBackend:
                 raise asyncio.CancelledError()
             try:
                 reply = self.client.get_action(commanded=commanded)
+            except DreamAuthError as error:
+                if self.meter is not None:
+                    self.meter.refused(401, {'error': {'code': error.code, 'reason': error.reason}})
+                raise
             except (DreamProtocolError, DreamSessionExpired) as error:
                 if isinstance(error, DreamSessionExpired):
                     # The SDK already adopted the replacement session; retain the
@@ -625,8 +781,14 @@ class DreamLabsBackend:
         self._record_reply(reply, 'received')
         takeover_row = (self.plan_s - self.asked_plan_s) * self.plan_hz
         if takeover_row > len(chunk) - 1:
+            self._log_reply(reply, chunk, blended=False)
             print(f"dreamlabs: discarding a chunk that landed after all {len(chunk)} of its rows were due", flush=True)
             return
+        solved, blended = chunk, False
+        if self._arms and self.max_step_deg and self.last_target is not None:
+            chunk, blended = blend_chunk(chunk, takeover_row, self.last_target, self._arms, self.max_step_deg)
+            self.eased += blended
+        self._log_reply(reply, solved, blended)
         self.chunk, self.chunk_plan_s, self.takeover_row = chunk, self.asked_plan_s, takeover_row
         self.recording_chunk_id = str(self.replies)
 
@@ -644,3 +806,56 @@ class DreamLabsBackend:
                     observation_plan_s=self.asked_plan_s))
         except Exception:
             self.recording_evidence = None
+
+    def _measured(self, observation: pb.Observation) -> np.ndarray:
+        """The observation's joints and grippers in Client action order: per arm, its five joints, then its gripper."""
+        arms = len(self._arms)
+        joints = _state(observation, "joint_position", (arms * SO101_JOINTS,)).astype(np.float64)
+        grippers = _state(observation, "gripper_position", (arms,)).astype(np.float64)
+        return np.concatenate([np.r_[joints[arm * SO101_JOINTS:(arm + 1) * SO101_JOINTS], grippers[arm]]
+                               for arm in range(arms)])
+
+    def _limit(self, targets: np.ndarray) -> np.ndarray:
+        """The call's targets with each arm's lead over its measured joints capped, then its steps limited."""
+        if self.max_lead_deg:
+            targets = cap_lead(targets, self.measured, self._arms, self.max_lead_deg)
+        if self.max_step_deg:
+            previous = self.measured if self.last_target is None else self.last_target
+            targets, shortened = limit_steps(targets, previous, self._arms, self.max_step_deg)
+            self.shortened += shortened
+        return targets
+
+    def _log_reply(self, reply, solved: np.ndarray, blended: bool) -> None:
+        """Write one raw log line for a reply: the model's answer for the arms that run, as it came; the joints solved
+        from it and the measured state when it was asked for, in Client units; and whether it was eased in.
+        A failure turns the log off for the session and never stops the trial."""
+        if self.raw_log_dir is None or not self._arms or self._raw_log is False:
+            return
+        try:
+            if self._raw_log is None:
+                self.raw_log_dir.mkdir(parents=True, exist_ok=True)
+                stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+                path = self.raw_log_dir / f"dream-{self.robot}-{stamp}.jsonl"
+                self._raw_log = path.open("x", encoding="utf-8")
+                print(f"dreamlabs: logging the model's raw replies to {path}", flush=True)
+            per_key = reply.get("per_key") or {}
+            model = {key: None if value is None else np.asarray(value, dtype=np.float64).tolist()
+                     for key, value in per_key.items() if key.startswith(self._logged_sides)}
+            measured = self.asked_measured
+            record = {"reply": self.replies, "model": model, "solved": np.round(solved, 4).tolist(),
+                      "measured_when_asked": None if measured is None else np.round(measured, 4).tolist(),
+                      "blended": bool(blended)}
+            self._raw_log.write(json.dumps(record) + "\n")
+            self._raw_log.flush()
+        except Exception as error:  # noqa: BLE001 - the log must never stop a trial
+            print(f"dreamlabs: raw reply log off for this session: {error!r}", flush=True)
+            self._close_raw_log()
+            self._raw_log = False
+
+    def _close_raw_log(self) -> None:
+        log, self._raw_log = self._raw_log, None
+        if log:
+            try:
+                log.close()
+            except OSError:
+                pass

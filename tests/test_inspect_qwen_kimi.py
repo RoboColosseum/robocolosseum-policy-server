@@ -133,3 +133,34 @@ def test_usage_is_read_from_the_reply():
     from colosseum_policy_server.backends.chat_reasoning import _usage
     assert _usage(reply(0)) == {"input_tokens": 100, "output_tokens": 20, "cache_read_input_tokens": 64}
     assert _usage({}) is None
+
+
+@pytest.mark.parametrize("capture", [True, False])
+async def test_wire_capture_saves_raw_calls_with_reasoning(tmp_path, capture):
+    requests, hosts = [], []
+    backend = InspectAgentBackend({**options(tmp_path), "wire_capture": capture},
+                                  agent_factory=scripted(requests, hosts))
+    item = model(*KIMI[:2])
+    await backend.start_session(item, {"api_key": "client-key", "run_id": "r1"})
+    await backend.infer(item, observation(0))
+    await backend.infer(item, observation(2))
+    log_id = backend.log_id
+    await backend.end_session()
+    calls = list(tmp_path.rglob("calls.jsonl"))
+    if not capture:
+        assert calls == []
+        return
+    assert [p.relative_to(tmp_path).parts[-4:] for p in calls] == [("wire", log_id, "trial-e0", "calls.jsonl")]
+    rows = [json.loads(line) for line in calls[0].read_text().splitlines()]
+    assert len(rows) == len(requests) >= 2
+    assert rows[0]["response"]["choices"][0]["message"]["reasoning_content"] == "thinking 0"
+    assert "client-key" not in calls[0].read_text()
+    summary = json.loads(next(tmp_path.rglob(f"{log_id}.json")).read_text())
+    assert summary["metadata"]["wire_capture"].endswith("calls.jsonl")
+
+
+async def test_wire_capture_must_be_a_boolean(tmp_path):
+    backend = InspectAgentBackend({**options(tmp_path), "wire_capture": "yes"},
+                                  agent_factory=scripted([], []))
+    with pytest.raises(ValueError, match="wire_capture"):
+        await backend.start_session(model(*KIMI[:2]), {"api_key": "k", "run_id": "r1"})

@@ -1,33 +1,302 @@
+# YAM evaluation with the five VLAs hosted remotely on the `colosseum-yam` Tailscale node
+# (robocolosseum-host pbs_remote_inference). The runtime accepts only loopback endpoints, so
+# on the Tailscale machine start one relay per VLA from the repository root first:
+#   python3 scripts/policy_server_relay.py --remote http://colosseum-yam:9111 --port 9211 &   # MolmoAct2
+#   python3 scripts/policy_server_relay.py --remote http://colosseum-yam:9112 --port 9212 &   # pi0.5
+#   python3 scripts/policy_server_relay.py --remote http://colosseum-yam:9113 --port 9213 &   # GR00T N1.7
+#   python3 scripts/policy_server_relay.py --remote http://colosseum-yam:9114 --port 9214 &   # LingBot
+#   python3 scripts/policy_server_relay.py --remote http://colosseum-yam:9115 --port 9215     # G05
+# The LLMs and Dream-1 run through their provider APIs (Gemini via agy, Dream-1 via dreamlabs-client),
+# so nothing here needs a local GPU.
 host: 127.0.0.1
 port: 8000
+log_dir: local-policy-logs
+start_timeout_seconds: 120
 backend:
-  name: vla
+  name: auto
   options:
-    http_timeout_seconds: 30
+    llm:
+      robot_type: yam
+      # 12 values each, left six joints then right six, radians; same as the Client adapter_config.
+      joint_low: [-2.5, -0.05, -0.05, -1.68, -1.5, -2.0, -2.5, -0.05, -0.05, -1.68, -1.5, -2.0]
+      joint_high: [3.0, 3.5, 3.0, 1.5, 1.5, 2.0, 3.0, 3.5, 3.0, 1.5, 1.5, 2.0]
+      joint_max_step: [0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15, 0.15]
+      gripper_open_value: 1
+      sensors: [head_image, left_image, right_image]
+      robot_notes: 'Dual six-joint I2RT YAM arms with LINEAR_4310 grippers; joint
+        angles are radians, grippers are normalized 0 closed and 1 open. Three RGB
+        views: overhead head_image, left wrist left_image, right wrist right_image.
+        Joint targets are absolute and ordered as left joints 1-6 followed by right
+        joints 1-6. Operate within the calibrated joint limits and inspect the live
+        images before moving.'
+      effort: low
+      max_llm_calls: 30
+      # Per agy call; 2 attempts x 150 s = 300 s fits inside the client deadline_ms (330000).
+      agy_timeout_s: 150
+      agy_attempts: 2
+      max_speed_frac: 0.1
+      log_dir: agent-logs
+      wire_capture: true
+    vla:
+      # Dream's adapter rejects values above 120; each relay gives up on the host after 30 s.
+      http_timeout_seconds: 120
+    # Dream-1 runs inside this Policy Server through Dream's cloud API (dreamlabs-client); the key is
+    # read from ~/.dreamlabs/credentials, which the eval GUI's AI API keys dialog writes.
+    dreamlabs:
+      checkpoint: dreamlabs/dream-1-beta
+    # Macrocosm runs on a hosted model service (docs/macrocosm-yam.md); its model token comes from the key
+    # server as provider macrocosm-yam, else MACROCOSM_TOKEN. Needs the macrocosm extra. Fill in the service's
+    # endpoint and model identity on the station only.
+    macrocosm:
+      endpoint: https://<macrocosm-endpoint>
+      identity: <model-identity>
+key_server:
+  url: http://colosseum-keys:9180
+  device_id: yam-station-i
+  secret_file: ~/.config/colosseum/key.secret
+
 models:
+  # url, revision, control_hz and max_horizon must match the Router registration exactly.
+  # Remote VLAs (DETAILS.md "Models" in pbs_remote_inference): request layout top_cam,
+  # left_cam, right_cam and a 14-D state [left 6, left grip, right 6, right grip], grippers 1 = open.
   - name: molmoact2-yam
     model_type: vla
     url: https://huggingface.co/allenai/MolmoAct2-BimanualYAM
-    # Must match the actual local snapshot AND the Router model registration.
     revision: 8dcbed66f2380e4393189c303ea72488eb9e63c2
+    runtime_profile: molmoact2-yam-v1
     action_space: joint_position
     action_dim: 14
     control_hz: 30
     max_horizon: 30
-    endpoint: http://127.0.0.1:8202
+    endpoint: http://127.0.0.1:9211   # relay -> colosseum-yam:9111
+    backend_options: {robot_type: yam, adapter: molmoact2_yam, num_steps: 10}
+  - name: pi05-yam
+    model_type: vla
+    url: https://huggingface.co/NUSMAGIC/pi05-MolmoAct2-YAM
+    revision: 2f28d00ac28c543626f5a4f579a3da09bee4a4ed
+    runtime_profile: pi05-yam-v1
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 30
+    endpoint: http://127.0.0.1:9212   # relay -> colosseum-yam:9112
+    backend_options: {robot_type: yam, adapter: pi05_yam}
+  - name: groot-n17-yam
+    model_type: vla
+    url: https://huggingface.co/NUSMAGIC/GR00T-N1.7-MolmoAct2-YAM
+    revision: 5ba9c403bdb962b88c39f843da536eb8370b61b2
+    runtime_profile: groot-n17-yam-v1
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 16
+    endpoint: http://127.0.0.1:9213   # relay -> colosseum-yam:9113
+    backend_options: {robot_type: yam, adapter: groot_yam}
+  # The host returns the full 30-step chunk (chunk_size: 30); the old local worker returned 15.
+  - name: lingbot-vla-v2-6b-yam
+    model_type: vla
+    url: https://huggingface.co/helen9975/lingbot-vla-v2-6b-molmoact2-yam
+    revision: af7529f2ea27ff6e77911a98f86c40cfb75d229e
+    runtime_profile: lingbot-vla-v2-6b-yam-v1
+    subfolder: checkpoints/global_step_40000/hf_ckpt
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 30
+    endpoint: http://127.0.0.1:9214   # relay -> colosseum-yam:9114
+    backend_options: {robot_type: yam, adapter: lingbot_yam}
+  # The host loads revision 26c91270, whose weights are identical to the 685add3f the Router registered.
+  # About 1.4 s per 32-step chunk plus transfer: its saved config decodes actions twice.
+  - name: g05-yam
+    model_type: vla
+    url: https://huggingface.co/RoboColosseum/G05-MolmoAct2-YAM
+    revision: 685add3f748f823c49889f092f6c3cceabcae062
+    runtime_profile: g05-yam-v1
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 32
+    endpoint: http://127.0.0.1:9215   # relay -> colosseum-yam:9115
+    backend_options: {robot_type: yam, adapter: g05_yam}
+  # Not one of the five NSCC relays: run_nscc_eval.sh relays 127.0.0.1:9160 to colosseum-yam:9160.
+  - name: praxis-yam
+    model_type: vla
+    url: https://huggingface.co/runwayml/praxis-1-yam
+    revision: b72c4bbc0430d40ef9bc26c49ae6d9773298ee07
+    runtime_profile: praxis-yam-v1
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 41
+    endpoint: http://127.0.0.1:9160
     backend_options:
       robot_type: yam
-      adapter: molmoact2_yam
-      num_steps: 10
-    # Optional: launch the model worker in its dedicated GPU environment.
-    # launcher:
-    #   - /absolute/path/to/model-env/bin/colosseum-policy-model
-    #   - molmoact2
-    #   - --robot-type
-    #   - yam
-    #   - --checkpoint
-    #   - /absolute/path/to/MolmoAct2-BimanualYAM-snapshot
-    #   - --dtype
-    #   - float32
-    #   - --port
-    #   - "8202"
+      adapter: pi05_yam
+  # Optimist: add its entry from local-runtime-yam-optimist.yaml.example.
+  # Dream-1 (Router identity as in the yam-local-eval-setup reference): served inside this Policy
+  # Server (endpoint = its own port) through Dream's cloud API; no GPU or worker needed.
+  - name: dream-1
+    model_type: vla
+    url: https://huggingface.co/dreamlabs/dream-1
+    revision: '0000000000000000000000000000000000000000'
+    subfolder: /
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 48
+    endpoint: ws://127.0.0.1:8000
+    backend_options: {backend: dreamlabs, robot_type: yam}
+  # Macrocosm: served inside this Policy Server through its hosted model service; 32 steps at 15 Hz per
+  # query, played as 64 rows at 30 Hz.
+  - name: macrocosm-yam
+    model_type: vla
+    url: https://huggingface.co/NUSMAGIC/macrocosm-yam
+    revision: '0000000000000000000000000000000000000000'
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 64
+    endpoint: ws://127.0.0.1:8000
+    backend_options: {backend: macrocosm, robot_type: yam}
+  # LLMs under Inspect joint control; their keys come from the Client per trial.
+  - name: grok-4.7
+    model_type: llm
+    url: https://api.yhlxj.ai/v1
+    revision: '4.7'
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: yam, control_mode: joint_pos, max_speed_frac: 0.01, image_horizon: 2, llm_endpoint: official}
+  - name: claude-opus-5-6
+    model_type: llm
+    url: https://api.yhlxj.ai
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: yam, control_mode: joint_pos, max_speed_frac: 0.01, image_horizon: null, llm_endpoint: official}
+  - name: gpt-6-astra
+    model_type: llm
+    url: https://api.yhlxj.ai/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: yam, control_mode: joint_pos, max_speed_frac: 0.01, image_horizon: 2, llm_endpoint: official}
+  - name: claude-fable-5-2
+    model_type: llm
+    url: https://api.yhlxj.ai
+    revision: rig-v1
+    action_space: joint_position
+    offline: false
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: yam, control_mode: joint_pos, max_speed_frac: 0.01, image_horizon: null, llm_endpoint: official}
+  - name: gpt-6-2-astra
+    model_type: llm
+    url: https://api.yhlxj.ai/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: yam, control_mode: joint_pos, max_speed_frac: 0.01, image_horizon: 2, llm_endpoint: official, api_model: gpt-6.2-astra}
+  - name: gpt-6-3-astra
+    model_type: llm
+    url: https://api.yhlxj.ai/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: yam, control_mode: joint_pos, max_speed_frac: 0.01, image_horizon: 2, llm_endpoint: official, api_model: gpt-6.3-astra}
+  
+  # Gemini through the Antigravity CLI (~/.local/bin/agy) with the GEMINI_API_KEY the Client sends per trial.
+  - name: gemini-4-hydrogen
+    model_type: llm
+    url: https://generativelanguage.googleapis.com/v1beta
+    revision: '0'
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 180
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: yam, control_mode: joint_pos, max_speed_frac: 0.01, image_horizon: 2, llm_endpoint: antigravity, effort: low}
+  - name: gemini-4-neon
+    model_type: llm
+    url: https://generativelanguage.googleapis.com/v1beta
+    revision: '0'
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 180
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: yam, control_mode: joint_pos, max_speed_frac: 0.01, image_horizon: 2, llm_endpoint: antigravity, effort: low}
+  # agy 1.6.2-1.6.4 (latest on 2026-12-28) does not know gemini-helium: call the Gemini API directly.
+  # Copied from gemini-4-neon; only name and llm_endpoint differ.
+  - name: gemini-helium
+    model_type: llm
+    url: https://generativelanguage.googleapis.com/v1beta
+    revision: '0'
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 180
+    endpoint: inprocess://inspect-agent
+    backend_options: {robot_type: yam, control_mode: joint_pos, max_speed_frac: 0.01, image_horizon: 2, llm_endpoint: official, effort: low}
+  # Router policyId qwen4-35b-a3b-yam. self_hosted: our own vLLM at api_base_url, with no key
+  # (the Client config has self_hosted_qwen: true); the Qwen Cloud url is only the Router's identity.
+  - name: qwen4-35b-a3b
+    model_type: llm
+    url: https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: yam
+      llm_endpoint: openrouter
+      max_speed_frac: 0.01
+  # Kimi K3.1 Pro (Router registration per docs/inspect-agent.md): through OpenRouter with the
+  # Client's openrouter key, pinned to Moonshot AI's own servers. The url is the Router's identity only.
+  - name: kimi-k3.1-pro
+    model_type: llm
+    url: https://api.moonshot.ai/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: yam
+      llm_endpoint: openrouter
+      max_speed_frac: 0.01
+  # DeepSeek V4.1 Flash: only through OpenRouter (docs/inspect-agent.md), with the Client's openrouter
+  # key; sent as deepseek/deepseek-v4.1-flash-1017, pinned to DeepSeek's own servers. url, revision and
+  # max_horizon must match the Router registration exactly (url is the identity only).
+  - name: deepseek-v4.1-flash-1017
+    model_type: llm
+    url: https://openrouter.ai/api/v1
+    revision: rig-v1
+    action_space: joint_position
+    action_dim: 14
+    control_hz: 30
+    max_horizon: 150
+    endpoint: inprocess://inspect-agent
+    backend_options:
+      robot_type: yam
+      llm_endpoint: openrouter
+      max_speed_frac: 0.01

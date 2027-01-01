@@ -60,8 +60,8 @@ REASONING_PROVIDERS = {'alibaba', 'moonshot', 'deepseek'}
 # OpenRouter model IDs carry the vendor: qwen4-35b-a3b is qwen/qwen4-35b-a3b there.
 OPENROUTER_URL = 'https://openrouter.ai/api/v1'
 OPENROUTER_VENDORS = {'alibaba': 'qwen/', 'moonshot': 'moonshotai/', 'deepseek': 'deepseek/'}
-# OpenRouter's name for the model maker's own servers: the only provider it may route to.
-OPENROUTER_ONLY = {'alibaba': 'alibaba', 'moonshot': 'moonshotai', 'deepseek': 'deepseek'}
+# OpenRouter's name for the model maker's own servers: the only provider it may route to (None: any host).
+OPENROUTER_ONLY = {'alibaba': 'alibaba', 'moonshot': 'moonshotai', 'deepseek': None}
 
 
 def official_llm_urls(provider):
@@ -212,6 +212,15 @@ class InspectAgentBackend:
         if endpoint not in {"router", "official", "antigravity", "openrouter"}:
             raise ValueError("llm_endpoint must be router, official, antigravity or openrouter")
         account = auth_method == "claude-code"
+        # Raw provider calls (requests, replies with reasoning, images as blobs), without request
+        # headers and so without keys: <log_dir>/wire/<log_id>/trial-e0/calls.jsonl.
+        wire_capture = settings.get("wire_capture", False)
+        if not isinstance(wire_capture, bool):
+            raise ValueError("wire_capture must be true or false")
+        # Only the wire capture keeps the summary, so by default it is requested only with a capture.
+        summary = settings.get("reasoning_summary", "auto" if wire_capture else False)
+        if summary is not False and summary not in ("auto", "concise", "detailed"):
+            raise ValueError("reasoning_summary must be auto, concise, detailed or false")
         # antigravity: the official Antigravity CLI (agy) calls Gemini with the Client's
         # Gemini API key; see agy_client.py.
         if endpoint == "antigravity" and (not typed or provider != "google" or account):
@@ -274,6 +283,11 @@ class InspectAgentBackend:
             if endpoint == "openrouter":
                 from .llm_transport import OpenRouterTransport
                 kwargs["transport"] = OpenRouterTransport(OPENROUTER_ONLY[provider])
+            # OpenAI's own API only: a relay may refuse the field.
+            if (summary and provider == "openai" and urlsplit(base_url).hostname == "api.openai.com"
+                    and settings.get("api_format", wires[provider]) == "responses"):
+                from .llm_transport import ReasoningSummaryTransport
+                kwargs["transport"] = ReasoningSummaryTransport(summary)
         self.api_base_url = kwargs.get("base_url")
         try:
             wire = ("claude-code" if account
@@ -281,7 +295,7 @@ class InspectAgentBackend:
                     else "chat" if endpoint == "antigravity"
                     else settings.get("api_format", wires[identity.netloc]))
             self.agent = factory(model=api_model if typed else f"{identity.netloc}/{identity.path.lstrip('/')}",
-                                 wire=wire, wire_capture=False, **kwargs)
+                                 wire=wire, wire_capture=wire_capture, **kwargs)
             if typed and not account and urlsplit(kwargs["base_url"]).hostname != "api.openai.com":
                 # Pinned Inspect enables explicit GPT cache breakpoints by model
                 # name alone. Relays may reject them; keep stateless full history.
@@ -306,10 +320,15 @@ class InspectAgentBackend:
                     capture=getattr(self.agent, "_capture", None))
                 if hasattr(http_client, "close"):
                     http_client.close()
+            if getattr(self.agent, "_capture", None) is not None:
+                self.agent.on_trial_start("trial", 0, str(self.log_dir), self.log_id)
         except Exception:
             if "transport" in kwargs:
                 kwargs["transport"].close()
             raise
+
+    def attach_usage(self, meter):
+        return meter.attach(getattr(self.agent, "_client", None))
 
     @staticmethod
     def _vector(settings, name, size):

@@ -56,8 +56,7 @@ with [this configuration](configs/local-runtime-yam-local.yaml.example).
 For the SO-ARM101 generalist checkpoints, follow the [SO101 setup guide](docs/so101.md)
 and use [the SO101 runtime example](configs/local-runtime-so101.yaml.example).
 
-For a bimanual SO-ARM101 (`bi_so101`) with Claude Fable 5.2, GPT-6.2 Astra, Gemini 4 Neon
-and Dream-1, follow the [bimanual SO-ARM101 guide](docs/bi-so101.md) and use
+For a bimanual SO-ARM101 (`bi_so101`) with the frontier LLMs and Dream-1, follow the [bimanual SO-ARM101 guide](docs/bi-so101.md) and use
 [its runtime example](configs/local-runtime-bi-so101.yaml.example).
 
 ### SO-ARM101 VLAs served from a remote GPU
@@ -81,12 +80,28 @@ python3 scripts/policy_server_relay.py --remote http://colosseum-so101:9105 --po
 
 The remote ports follow the host job's model order
 (`MODELS=molmoact2:pi05:groot:g05:lingbot`); keep the relays and the `endpoint`
-of each model in [the remote SO101 configuration](configs/local-runtime-so101.yaml)
-in that order. Then start the runtime:
+of each model in [the remote SO101 configuration](configs/local-runtime-so101-remote.yaml.example)
+in that order. Then copy it, which keeps the station's own settings out of git, and start the runtime:
 
 ```bash
+cp configs/local-runtime-so101-remote.yaml.example configs/local-runtime-so101.yaml
 uv run colosseum-policy-local --config configs/local-runtime-so101.yaml
 ```
+
+When inference fails, the Client shows a code that says where. The same request ID (`<run>:<step>`)
+appears in the runtime, relay and model-server logs, and the relay log gives the time of each stage:
+
+| Code | Meaning |
+|---|---|
+| `MODEL_ENDPOINT_UNREACHABLE` | nothing listens on the local endpoint port: the relay or worker is not running |
+| `MODEL_SERVER_UNREACHABLE` | the relay runs, but cannot connect to the remote model server |
+| `MODEL_UPLOAD_TIMEOUT` | the observation was still being sent at the deadline: slow network |
+| `MODEL_RESPONSE_TIMEOUT` | the observation arrived, but the model was busy or too slow |
+| `MODEL_CONNECTION_LOST` | the connection dropped part-way |
+| `MODEL_REQUEST_INCOMPLETE` | the model server received only part of the request |
+| `MODEL_ACTIONS_REJECTED` | the model found no safe action chunk from this position |
+| `MODEL_ERROR`, `MODEL_INVALID_RESPONSE` | the model server failed; its reason is in the runtime log |
+| `INFERENCE_TIMEOUT` | no answer before the deadline, and no more detail is known |
 
 G05 runs at 15 Hz and the other four at 30 Hz; the Client runs one
 `control_hz` per session. The relay needs only the Python standard library; for
@@ -153,6 +168,8 @@ See [inference architecture](docs/inference-architecture.md) for robot/model
 compatibility and mixed VLA/LLM setup. See
 [Inspect Agent setup](docs/inspect-agent.md) for provider configuration,
 existing Router registration, and holding position after an agent stop request.
+To keep LLM API keys on one central device instead of every workstation, see
+[key server](docs/key-server.md).
 
 On SO-101 and bimanual YAM, models named `<llm>-capx` (Router: `claude-opus-5-5-capx`,
 `gpt-6-astra-capx`, `grok-4.7-capx`) instead run Inspect Robots' CaP-X code-as-policy,

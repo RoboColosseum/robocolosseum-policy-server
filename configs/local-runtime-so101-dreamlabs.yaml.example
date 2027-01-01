@@ -1,0 +1,49 @@
+# Dream-1 on a single SO-ARM101 (docs/so101.md). Credentials are supplied outside this file.
+# For a mixed-model station, copy the backend.options.dreamlabs block and the dream-1 entry into its own config
+# and set backend.name to auto.
+host: 127.0.0.1
+port: 8000
+log_dir: local-policy-logs
+start_timeout_seconds: 600
+backend:
+  name: auto
+  options:
+    external_sensor: head_image
+    wrist_sensor: left_image
+    dreamlabs:
+      checkpoint: dreamlabs/dream-1-beta
+      # The settings tested on a real single arm (docs/so101.md, "Dream-1 on a single SO-ARM101"). The code's
+      # defaults differ: plan_hz 30, max_step_deg 4, grip_mode snap.
+      plan_hz: 20              # plan rows played a second
+      # Most a joint target moves per 30 Hz step, degrees: 2.5 (75 deg/s), the tested setting. 1.5 (45 deg/s)
+      # for a first run after a change to the arm. Below 2 the hand stops short of its goal. 0 = off.
+      max_step_deg: 2.5
+      max_lead_deg: 20         # most a joint target leads the measured joint, degrees; 0 = off
+      grip_mode: follow        # the model's grip as answered; snap hardly ever reopens the gripper
+      raw_log_dir: local-policy-logs/dream-raw   # one JSON line per model reply, a file per trial
+      # Single-arm wire (backends/dreamlabs_so101.py): the arm is the right side of a one-arm arm file built from
+      # Dream's so101_faas_right.urdf, written to the temp dir each session; the left side is parked. There is no
+      # hold for the task planner (hold_asks 0), and each session waits up to 60 s for Dream's IK to compile.
+      # Tool point in finger_lf, metres: closed-jaw by default; half_open (or tcp_m) is for A/B tests only.
+      # so101_tcp_mode: closed
+      # tcp_m: [-0.0097, -0.0002, -0.09653]
+      # arm_file: /absolute/path/to/so101_one_arm.json   # use this arm file instead of writing one
+      # Client degrees to the arm's radians: radians = sign * (degrees - zero), 5 values each. The defaults
+      # (all 1, all 0) take LeRobot's calibrated zero as the arm's zero. Check the calibration first
+      # (docs/so101.md): a wrong zero is fixed by recalibrating. joint_zero_deg (what each joint reads in the
+      # zero pose) is a Dream-1-only stopgap; remove it once the arm is recalibrated.
+      # joint_sign: [1, 1, 1, 1, 1]
+      # joint_zero_deg: [0, 0, 0, 0, 0]
+models:
+  # Every field but name, subfolder and endpoint must match the Router's record exactly.
+  - name: dream-1
+    model_type: vla
+    url: https://huggingface.co/dreamlabs/dream-1
+    revision: '0000000000000000000000000000000000000000'
+    subfolder: /
+    action_space: joint_position
+    action_dim: 6
+    control_hz: 30
+    max_horizon: 48
+    endpoint: ws://127.0.0.1:8000
+    backend_options: {backend: dreamlabs, robot_type: so101}

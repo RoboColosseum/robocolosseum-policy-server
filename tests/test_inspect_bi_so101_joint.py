@@ -14,8 +14,8 @@ from inspect_robots.types import Action, ActionChunk
 from colosseum_policy_server import colosseum_pb2 as pb
 from colosseum_policy_server.backends.base import LocalModel
 from colosseum_policy_server.backends.inspect_agent import InspectAgentBackend
-from colosseum_policy_server.local_runtime import RuntimeConfig
 from colosseum_policy_server.model_adapters.robots import llm_robot_contract
+from example_configs import load_example
 
 CONFIG = Path(__file__).parents[1] / 'configs/local-runtime-bi-so101.yaml.example'
 LOW = [-120, -104, -98, -102, -180] * 2
@@ -146,12 +146,13 @@ def test_model_contract_is_checked(tmp_path, changes, error):
 
 
 def test_example_descriptors_match_router_registrations():
-    config = RuntimeConfig.from_yaml(CONFIG)
+    config = load_example(CONFIG)
     descriptors = {item.name: (item.model_type, item.url, item.revision, item.action_space, item.action_dim,
                                item.control_hz, item.max_horizon, item.backend_options['robot_type'])
                    for item in config.models.values()}
     assert descriptors == {
         'claude-fable-5-2': ('llm', 'https://api.yhlxj.ai', 'rig-v1', 'joint_position', 12, 30, 150, 'bi_so101'),
+        'gpt-6-2-astra': ('llm', 'https://api.yhlxj.ai/v1', 'rig-v1', 'joint_position', 12, 30, 150, 'bi_so101'),
         'gpt-6-3-astra': ('llm', 'https://api.yhlxj.ai/v1', 'rig-v1', 'joint_position', 12, 30, 150, 'bi_so101'),
         'qwen4-35b-a3b': ('llm', 'https://ap-southeast-1.maas.qwencloudapi.com/compatible-mode/v1', 'rig-v1',
                           'joint_position', 12, 30, 150, 'bi_so101'),
@@ -159,6 +160,8 @@ def test_example_descriptors_match_router_registrations():
         'deepseek-v4.1-flash-1017': ('llm', 'https://openrouter.ai/api/v1', 'rig-v1', 'joint_position', 12, 30, 150,
                                      'bi_so101'),
         'gemini-4-neon': ('llm', 'https://generativelanguage.googleapis.com/v1beta', '0', 'joint_position', 12,
+                          30, 180, 'bi_so101'),
+        'gemini-helium': ('llm', 'https://generativelanguage.googleapis.com/v1beta', '0', 'joint_position', 12,
                           30, 180, 'bi_so101'),
         'dream-1': ('vla', 'https://huggingface.co/dreamlabs/dream-1', '0' * 40, 'joint_position', 12, 30, 48,
                     'bi_so101'),
@@ -174,13 +177,14 @@ def test_example_descriptors_match_router_registrations():
 async def test_example_routes_every_llm(tmp_path, fake_agy):
     pytest.importorskip('inspect_robots_agent')
     from colosseum_policy_server.backends.auto import AutoBackend
-    config = RuntimeConfig.from_yaml(CONFIG)
+    config = load_example(CONFIG)
     backend = AutoBackend({'llm': options(tmp_path)})
     llms = [item for item in config.models.values() if item.model_type == 'llm']
-    assert {item.name for item in llms} == {'claude-fable-5-2', 'gpt-6-3-astra', 'gemini-4-neon', 'qwen4-35b-a3b',
+    assert {item.name for item in llms} == {'claude-fable-5-2', 'gpt-6-2-astra', 'gpt-6-3-astra', 'gemini-4-neon',
+                                            'gemini-helium', 'qwen4-35b-a3b',
                                             'kimi-k3.1-pro', 'deepseek-v4.1-flash-1017'}
     for item in llms:
-        # DeepSeek goes through OpenRouter, which takes only an OpenRouter key.
+        # Qwen, Kimi and DeepSeek go through OpenRouter, which takes only an OpenRouter key.
         key = 'sk-or-test' if item.backend_options.get('llm_endpoint') == 'openrouter' else 'test'
         await backend.start_session(item, {'run_id': 'config', 'api_key': key, 'robot_type': 'bi_so101'})
         assert isinstance(backend.active, InspectAgentBackend)

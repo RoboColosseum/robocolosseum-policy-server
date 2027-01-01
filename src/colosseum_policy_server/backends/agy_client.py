@@ -78,6 +78,7 @@ class AgyClient:
         self.attempts = attempts
         self._env = {**os.environ, 'GEMINI_API_KEY': api_key.strip()}
         self._capture = capture
+        self.on_usage: Any = None  # called with each reply's usage object, also for a rejected answer
 
     def slug(self, effort: str | float | None) -> str:
         """agy names a Gemini model and its thinking level together: gemini-4-hydrogen-medium."""
@@ -131,6 +132,8 @@ class AgyClient:
                 envelope = json.loads(result.stdout)
             except ValueError:
                 envelope = None
+            if self.on_usage is not None and isinstance(envelope, dict):
+                self.on_usage(envelope.get('usage'))
             if not isinstance(envelope, dict):
                 envelope = None
                 error = (f'agy exited {result.returncode} without a JSON result: '

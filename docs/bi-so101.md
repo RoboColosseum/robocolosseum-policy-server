@@ -1,14 +1,16 @@
 # Bimanual SO-ARM101 (`bi_so101`)
 
-A bimanual SO-ARM101 station runs seven models on the Open track:
+A bimanual SO-ARM101 station runs nine models on the Open track:
 
 | Model | Kind | Runs on |
 |---|---|---|
-| `claude-fable-5-2` (Claude Fable 5.2) | LLM agent (Inspect Robots) | the RoboColosseum relay `api.yhlxj.ai` |
-| `gpt-6-3-astra` (GPT-6.3 Astra) | LLM agent (Inspect Robots) | the RoboColosseum relay `api.yhlxj.ai` |
+| `claude-fable-5-2` (Claude Fable 5.2) | LLM agent (Inspect Robots) | Anthropic |
+| `gpt-6-2-astra` (GPT-6.2 Astra) | LLM agent (Inspect Robots) | OpenAI |
+| `gpt-6-3-astra` (GPT-6.3 Astra) | LLM agent (Inspect Robots) | OpenAI |
 | `gemini-4-neon` (Gemini 4 Neon) | LLM agent (Inspect Robots) | Google, through the Antigravity CLI (`agy`) |
-| `qwen4-35b-a3b` (Qwen4-35B-A3B) | LLM agent (Inspect Robots) | Alibaba's Qwen Cloud (or OpenRouter) |
-| `kimi-k3.1-pro` (Kimi K3.1 Pro) | LLM agent (Inspect Robots) | Moonshot AI (or OpenRouter) |
+| `gemini-helium` (Gemini Helium) | LLM agent (Inspect Robots) | Google |
+| `qwen4-35b-a3b` (Qwen4-35B-A3B) | LLM agent (Inspect Robots) | OpenRouter, pinned to Alibaba's own servers |
+| `kimi-k3.1-pro` (Kimi K3.1 Pro) | LLM agent (Inspect Robots) | OpenRouter, pinned to Moonshot AI's own servers |
 | `deepseek-v4.1-flash-1017` (DeepSeek V4.1 Flash) | LLM agent (Inspect Robots) | OpenRouter, pinned to DeepSeek's own servers |
 | `dream-1` (Dream-1) | VLA | Dream Labs' API, with Dream's IK on this computer |
 
@@ -58,13 +60,15 @@ agy --version
 
 ## Credentials
 
-- **LLM keys** come from the Client with each trial, never from this computer:
-  the relay keys for Claude and GPT, a Gemini API key (`llm_api_keys.google`)
-  for Gemini, a Qwen Cloud key (`llm_api_keys.alibaba`) for Qwen, a Moonshot key
-  (`llm_api_keys.moonshot`) for Kimi, and an OpenRouter key
-  (`llm_api_keys.openrouter`) for DeepSeek. A missing key only means the Router
+- **Key server.** The example fetches the LLM and Dream-1 keys from the
+  [central key server](key-server.md). Set `key_server.device_id` to this
+  station's ID, or remove the block to use the keys below.
+- **LLM keys** otherwise come from the Client with each trial: an Anthropic key
+  for Claude, an OpenAI key for GPT, a Gemini API key (`llm_api_keys.google`)
+  for Gemini, and an OpenRouter key (`llm_api_keys.openrouter`) for Qwen, Kimi
+  and DeepSeek. A missing key only means the Router
   never assigns that model. See [Inspect agent](inspect-agent.md).
-- **Dream-1's key** is read by the dream client on this computer, from the
+- **Dream-1's key**, without the key server, is read by the dream client on this computer, from the
   `DREAM_API_KEY` environment variable or from `~/.dreamlabs/credentials`:
 
   ```bash
@@ -89,7 +93,7 @@ Then fill in, under `backend.options.llm`:
 - `robot_notes`: how the arms are mounted, which way each joint turns, the home
   pose, what each camera sees and where the workspace is. The agents read this.
 
-Leave the four model entries as they are: every field but `control_hz` must
+Leave the model entries as they are: every field but `control_hz` must
 match the Router's registration, or the trial fails with `unregistered model`.
 
 ## Start
@@ -159,8 +163,41 @@ so it is not scored, and restart the Policy Server without `DREAM_GATEWAY_URL`.
 Fix any joint the check flags with `joint_sign` / `joint_zero_deg` before
 scoring Dream-1 trials.
 
+### Playback limits
+
+Each arm's targets are limited on their way to the Client, each arm on its
+own: if one arm is blocked or far behind, the other carries on as normal.
+These are the same limits as on a single arm (see "Dream-1 on a single
+SO-ARM101" in [so101.md](so101.md)):
+
+- `max_step_deg` (default 4): no joint target moves more than this per 30 Hz
+  step, the arm's five joints slowed together so its hand keeps its direction.
+  A plan that starts more than this from the arm's last command is eased in
+  over at least 16 rows. `0` turns off both.
+- `max_lead_deg` (default 20): no joint target gets more than this ahead of
+  the measured joint. `0` turns it off.
+- `raw_log_dir`: one JSON line per model reply, with both hands' answers.
+  `measured_when_asked` holds 12 values: each gripper's opening is in column 5
+  (left) and 11 (right).
+
+**The limits are on by default**, so a pair now moves differently from before
+even with an unchanged config. They were tested in simulation only, with
+Dream's real joint solver: at `max_step_deg: 2.5` and `max_lead_deg: 20` the
+largest target step fell from 4.6° to 2.5°, the fastest joint from 113°/s to
+75°/s (from 210°/s to 121°/s after one arm was blocked for 1.2 s), and both
+hands still came within 0.1 cm of their goals. The example config sets those
+values. Grippers are not limited and already follow the model.
+
+Before the first run, check the calibration of **both** arms (the travel and
+zero-pose checks in [so101.md](so101.md)), start with `max_step_deg: 1.5` and
+the arms well apart, and try a task for one hand before one that needs both.
+When one arm is slowed and the other isn't, they can drift slightly out of
+step; watch for this when both hands hold the same object.
+
 Known limits:
 
+- **Collisions.** Nothing in the Policy Server stops the arms hitting each
+  other.
 - **Five joints.** Dream's IK solves a full hand pose; a 5-joint arm cannot
   reach every orientation, so the IK settles on the nearest pose it can reach.
 - **The gripper.** Dream officially supports parallel grippers. The SO-101 jaw
