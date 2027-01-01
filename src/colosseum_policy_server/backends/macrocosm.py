@@ -111,15 +111,15 @@ class Station:
         return ({arm: self.rig_T_base[arm] @ tools[arm] for arm in ARMS},
                 {arm: self.rig_T_base[arm] @ cameras[arm] for arm in ARMS})
 
-    def ik(self, targets: dict, q0: np.ndarray, iterations=100, damping=1e-2, tol=(2e-3, 2e-2), accept=(1.5e-2, 0.1)):
-        """Joints reaching each arm's base-frame tool target, from q0. A target just past a joint limit gets the
-        nearest pose within the limits when that is inside `accept` (m, rad); None when an arm is farther off."""
+    def ik(self, targets: dict, q0: np.ndarray, iterations=100, damping=1e-2, tol=(2e-3, 2e-2)):
+        """Joints reaching each arm's base-frame tool target, from q0. A target out of reach gets the nearest
+        pose within the joint limits."""
         mj, q = self.mujoco, np.array(q0, dtype=np.float64)
         jac = np.zeros((6, self.model.nv))
         for arm_index, arm in enumerate(ARMS):
             cols = slice(6 * arm_index, 6 * arm_index + 6)
             site = self.model.site(f"tcp_{arm}").id
-            base = None
+            base, best = None, (np.inf, q[cols].copy())
             for iteration in range(iterations + 1):
                 self.data.qpos[:] = q
                 mj.mj_kinematics(self.model, self.data)
@@ -131,12 +131,11 @@ class Station:
                 R = np.asarray(self.data.site_xmat[site]).reshape(3, 3)
                 err = np.r_[goal[:3, 3] - self.data.site_xpos[site],
                             0.5 * sum(np.cross(R[:, i], goal[:3, i]) for i in range(3))]
-                if np.linalg.norm(err[:3]) < tol[0] and np.linalg.norm(err[3:]) < tol[1]:
+                best = min(best, (np.linalg.norm(err[:3]) + 0.15 * np.linalg.norm(err[3:]), q[cols].copy()),
+                           key=lambda b: b[0])
+                if iteration == iterations or (np.linalg.norm(err[:3]) < tol[0] and np.linalg.norm(err[3:]) < tol[1]):
+                    q[cols] = best[1]
                     break
-                if iteration == iterations:
-                    if np.linalg.norm(err[:3]) < accept[0] and np.linalg.norm(err[3:]) < accept[1]:
-                        break
-                    return None
                 mj.mj_jacSite(self.model, self.data, jac[:3], jac[3:], site)
                 J = jac[:, cols]
                 q[cols] += J.T @ np.linalg.solve(J @ J.T + damping * np.eye(6), err)
@@ -280,12 +279,12 @@ class MacrocosmBackend:
         return out
 
     def _joint_chunk(self, targets, joints, grippers) -> np.ndarray:
-        """(rows, 14) Client targets at 30 Hz; stops early where IK fails or a joint would jump."""
+        """(rows, 14) Client targets at 30 Hz; stops early where a joint would jump."""
         rows, q = [], joints
         previous = np.r_[joints[:6], grippers[0], joints[6:], grippers[1]]
         for step in range(HORIZON):
             solved = self.station.ik({arm: targets[arm][0][step] for arm in ARMS}, q)
-            if solved is None or np.abs(solved - q).max() > self.max_joint_step:
+            if np.abs(solved - q).max() > self.max_joint_step:
                 break
             q = solved
             grip = [float(gripper_command(targets[arm][1][step])) for arm in ARMS]
@@ -293,7 +292,7 @@ class MacrocosmBackend:
             rows += [(previous + target) / 2, target]
             previous = target
         if not rows:
-            raise ModelServiceError("MACROCOSM_UNREACHABLE", "Macrocosm's first target is out of reach for the arms")
+            raise ModelServiceError("MACROCOSM_UNREACHABLE", "Macrocosm's first target needs too big a joint jump")
         return np.asarray(rows, dtype=np.float64)
 
     async def infer(self, model: LocalModel, observation: pb.Observation) -> np.ndarray:
